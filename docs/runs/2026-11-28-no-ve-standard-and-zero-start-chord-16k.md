@@ -12,3 +12,7 @@ Both models retain the full-attention 23-layer 1536-wide shell, 12 heads, FFN wi
 Each model starts at the beginning of the same ClimbMix stream with seed 42, microbatch 8 per rank, accumulation 8, context 2048 and 1,048,576 tokens/update. At step 16,000 each has processed 16,777,216,000 tokens on the original 46,875-update learning-rate and weight-decay schedules. Score the 41,943,040-token periodic validation every 250 steps including step zero, and all questions of all 22 CORE tasks at steps 8,000 and 16,000 with the 2,048-token context cap. At the requested boundary use the native segment-end checkpoint and close W&B cleanly. Finish both CORE evaluations and checkpoint writes on Standard before starting Chord. Both 8k/16k checkpoints are retained. Use the personal W&B project yibozhong657-none/nexttransformer-chordres.
 
 Both ablations passed full-width, full-depth eight-rank sharded forward/backward checks on synthetic data. The paired initialization and optimizer checks and nonzero-branch forward/gradient comparisons also passed. Historical no-VE random-initialization pilot checkpoints remain separate.
+
+## Revised queue order
+
+Standard completed the requested 16k segment and both CORE-22 evaluations. The owner inserted the [46,875-step static zero-start Chord with VE enabled](2026-11-28-static-six-zero-start-full49b.md) immediately after Standard. The original no-VE dynamic zero-start Chord remains queued after the static run's completed training and endpoint audit, using the same 16k recipe.
