@@ -1,8 +1,9 @@
-"""Train either native-zero attention-VE ablation on a prefix of the original schedule."""
+"""Train paired attention-VE ablations on a prefix of the original schedule."""
 from dataclasses import replace
 
 PARENTS = {
     "residual_standard_no_ve": "residual_standard",
+    "chordres_soft_force_static_zero_no_ve": "chordres_soft_force_static_zero",
     "chordres_soft_force_zero_no_ve": "chordres_update_soft_force",
 }
 
@@ -34,6 +35,9 @@ def install(trainer, stop_step=16_000):
         return options
 
     def build(config, device, seed):
+        if config.method in ("mhc_official_no_ve", "attnres_no_ve"):
+            # These two registered models already pair their native initialization.
+            return native_build(config, device, seed=seed)
         return build_paired(native_build, config, device, seed)
 
     def schedule(optimizer, step, config):
@@ -52,5 +56,7 @@ if __name__ == "__main__":
     from nexttransformer.runtime.site import bootstrap_runtime
     bootstrap_runtime()
     import nexttransformer.train as trainer
+    from launch.train_residual_kernels import install as install_kernels
     install(trainer)
+    install_kernels(trainer)
     trainer.main()

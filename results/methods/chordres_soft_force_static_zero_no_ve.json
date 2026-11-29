@@ -1,0 +1,33 @@
+{
+  "id": "chordres_soft_force_static_zero_no_ve",
+  "name": "Static six-control tangent Chord from rest without attention VE",
+  "family": "residual",
+  "tagline": "Static six-control Chord with fixed zero initial velocity and attention VE disabled.",
+  "description": "Remove attention value tables and gates from the paired static zero-start Chord. Shared tensors use their parent initialization and optimizer groups.",
+  "mechanism": [
+    "Position and velocity evolve across layers",
+    "Six static read, step, retention and write coefficients",
+    "Zero initial velocity, input smear and ordinary full causal attention"
+  ],
+  "limitations": "A 16,000-update prefix of the original 46,875-update schedule.",
+  "diagram": "custom",
+  "architecture": {
+    "kind": "custom",
+    "nodes": [
+      "Position and zero initial velocity",
+      "Static lookahead",
+      "Soft-force position and tangent velocity updates",
+      "Final position"
+    ],
+    "loop": false
+  },
+  "blocks": 23,
+  "ffn": 6144,
+  "params": 751829337,
+  "flops": 4.683812145790213,
+  "error": 0.24428183445317497,
+  "codeUrl": "https://github.com/lululu39/NextTransformer/tree/chordres-zero/nexttransformer/methods/chordres_soft_force_static_zero_no_ve",
+  "sourceUrl": "https://github.com/lululu39/NextTransformer/blob/chordres-zero/nexttransformer/methods/chordres_soft_force_static_zero_no_ve/README.md",
+  "cohort": "reference-v1",
+  "costModel": "reference-aten-math-v2"
+}

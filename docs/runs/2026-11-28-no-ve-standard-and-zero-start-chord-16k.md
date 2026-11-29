@@ -20,3 +20,5 @@ Standard completed the requested 16k segment and both CORE-22 evaluations. The o
 ## November 29 status
 
 The owner paused this queue on November 29 before stopping static Chord. No-VE Standard is complete and no-VE Chord is pending. The eight GPUs subsequently ran the [bounded VE-on kernel comparison](2026-11-29-residual-kernel-parity.md).
+
+The new [four-method comparison](2026-11-29-four-no-ve-residuals-16k.md) owns the pending no-VE token-dependent Chord as its third run. The older controller remains paused.
