@@ -30,7 +30,7 @@ The eight-rank sharded forward/backward checks also passed on the full-width VE-
 
 ## Time relative to each framework’s baseline
 
-NextTransformer Standard Residual was remeasured for 50 updates with VE and the same eight-GPU benchmark. The comparison uses 40 step times per model. The nanochat W&B runs specify the same vanilla baseline, seed 42, zero initialization, a 1B-token budget, 8 layers of width 512, H100, FA2, no attention VE, 2,048 context and 32,768 tokens per update. nanochat time is the recorded steady step time from each completed run. NextTransformer uses 23 layers of width 1,536, FA3, eight H100s, FSDP and 1,048,576 tokens per update. Its registered mHC uses FFN 6,016 and its Standard and Block AttnRes use 6,144. The timing ratios measure total training time per update. Model dimensions, VE and parallelism vary between frameworks.
+NextTransformer Standard Residual was remeasured for 50 updates with VE and the same eight-GPU benchmark. The comparison uses 40 step times per model. The nanochat W&B runs specify the same vanilla baseline, seed 42, zero initialization, a 1B-token budget, 8 layers of width 512, H100, FA2, no attention VE, 2,048 context and 32,768 tokens per update. nanochat time is the recorded steady step time from each completed run. NextTransformer uses 23 layers of width 1,536, FA3, eight H100s, DDP with sharded optimizer state and 1,048,576 tokens per update. Its registered mHC uses FFN 6,016 and its Standard and Block AttnRes use 6,144. The timing ratios measure total training time per update. Model dimensions, VE and parallelism vary between frameworks.
 
 | Suite | Baseline | mHC | Block AttnRes | mHC time / baseline | AttnRes time / baseline |
 |---|---:|---:|---:|---:|---:|

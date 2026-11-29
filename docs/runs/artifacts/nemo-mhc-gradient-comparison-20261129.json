@@ -1,0 +1,406 @@
+{
+  "gradient_comparison": {
+    "tokens": 16384,
+    "seed": 42,
+    "step": 50,
+    "packed_batch_digests": [
+      "83db442b38ef4ff28c25959551ce6ebab0cde740a9cb17bea4396dd3f10d3e4b",
+      "3ebe4b686e469087ef7dfd72dfb2ef70c0d64752a45be8dd2d5fa825b76d3c69",
+      "b2bb094ab85861a620751c30e64e804e165ffb2831cb0160aac04011ea917715",
+      "ff461b2ce5ab35793ef9a209bac9674a91cf313ca5620d5d7c398c9d962aea3e",
+      "88bdfe04ed3bd42a72a51ef8b7a445342e9ef6e66f4a55e09e7cdd67cc907de8",
+      "9287f1f3c256ff5ec56a7fe3539dc3d5f9b5bb75e86eb4061fa51f947caf8a1b",
+      "aa488e6fdf7ad2f0811ca7711d88620626e93b6ebd91fe6b6fea51701dadf0de",
+      "9ba9876a90179932d288aaf4dc1469d49f02612d3df8e3dcdedcc0ad83e17827"
+    ],
+    "methods": {
+      "mhc": {
+        "torch_ce": 5.93325811624527,
+        "torch_repeat": {
+          "ce": 5.93325811624527,
+          "delta_ce": 0.0,
+          "logits": {
+            "relative_l2": 0.0,
+            "cosine": 1.0000000000000002,
+            "reference_l2": 66802.58568086775,
+            "observed_l2": 66802.58568086776
+          },
+          "top1_changed": 0,
+          "parameter_tensors": 304,
+          "grads": {
+            "all": {
+              "relative_l2": 0.0009408536017722587,
+              "cosine": 0.9999995597401317,
+              "reference_l2": 0.5935515160197349,
+              "observed_l2": 0.5935567575673213
+            },
+            "backbone": {
+              "relative_l2": 0.0009481981973049882,
+              "cosine": 0.9999995527675825,
+              "reference_l2": 0.585267959509223,
+              "observed_l2": 0.5852644578459347
+            },
+            "routing": {
+              "relative_l2": 0.0006312766824121489,
+              "cosine": 0.9999999429200133,
+              "reference_l2": 0.09881709235368176,
+              "observed_l2": 0.0988693017884537
+            },
+            "projection": {
+              "relative_l2": 0.0013196628173401934,
+              "cosine": 0.9999991450140469,
+              "reference_l2": 0.003831101496723409,
+              "observed_l2": 0.0038316661424430635
+            },
+            "bias": {
+              "relative_l2": 0.0005083273644325653,
+              "cosine": 0.9999998694224789,
+              "reference_l2": 0.004976999087737544,
+              "observed_l2": 0.0049775543186108195
+            },
+            "gates": {
+              "relative_l2": 0.0006299526093371273,
+              "cosine": 0.9999999446425776,
+              "reference_l2": 0.0986172899781703,
+              "observed_l2": 0.09866955520176661
+            }
+          }
+        },
+        "previous": {
+          "ce": 5.933213531970978,
+          "delta_ce": -4.458427429199219e-05,
+          "logits": {
+            "relative_l2": 0.001527597740109284,
+            "cosine": 0.9999988331907684,
+            "reference_l2": 66802.58568086775,
+            "observed_l2": 66802.50253091876
+          },
+          "top1_changed": 24,
+          "parameter_tensors": 304,
+          "grads": {
+            "all": {
+              "relative_l2": 0.0018814546174389336,
+              "cosine": 0.99999823484448,
+              "reference_l2": 0.5935515160197349,
+              "observed_l2": 0.5935388067071526
+            },
+            "backbone": {
+              "relative_l2": 0.0019024757808674836,
+              "cosine": 0.9999981961977882,
+              "reference_l2": 0.585267959509223,
+              "observed_l2": 0.5852437470779076
+            },
+            "routing": {
+              "relative_l2": 0.0008657989398909827,
+              "cosine": 0.9999998412552049,
+              "reference_l2": 0.09881709235368176,
+              "observed_l2": 0.09888413206152394
+            },
+            "projection": {
+              "relative_l2": 0.0016213034785997815,
+              "cosine": 0.9999987180878136,
+              "reference_l2": 0.003831101496723409,
+              "observed_l2": 0.003831990128931363
+            },
+            "bias": {
+              "relative_l2": 0.0006399840447887454,
+              "cosine": 0.9999997831982977,
+              "reference_l2": 0.004976999087737544,
+              "observed_l2": 0.004977151761755863
+            },
+            "gates": {
+              "relative_l2": 0.0008646606734580769,
+              "cosine": 0.9999998437837926,
+              "reference_l2": 0.0986172899781703,
+              "observed_l2": 0.09868442321639787
+            }
+          }
+        },
+        "automodel": {
+          "ce": 5.933168530464172,
+          "delta_ce": -8.958578109741211e-05,
+          "logits": {
+            "relative_l2": 0.002200946299978802,
+            "cosine": 0.9999975779777965,
+            "reference_l2": 66802.58568086775,
+            "observed_l2": 66801.38223137036
+          },
+          "top1_changed": 36,
+          "parameter_tensors": 304,
+          "grads": {
+            "all": {
+              "relative_l2": 0.003298880485211897,
+              "cosine": 0.9999947044631189,
+              "reference_l2": 0.5935515160197349,
+              "observed_l2": 0.5932337387920322
+            },
+            "backbone": {
+              "relative_l2": 0.003313531208186935,
+              "cosine": 0.9999946753003588,
+              "reference_l2": 0.585267959509223,
+              "observed_l2": 0.5849337631347894
+            },
+            "routing": {
+              "relative_l2": 0.002735743453307102,
+              "cosine": 0.9999965284073241,
+              "reference_l2": 0.09881709235368176,
+              "observed_l2": 0.09888762099548931
+            },
+            "projection": {
+              "relative_l2": 0.0033629398547426544,
+              "cosine": 0.9999943833554547,
+              "reference_l2": 0.003831101496723409,
+              "observed_l2": 0.0038301078233109716
+            },
+            "bias": {
+              "relative_l2": 0.004233350858855267,
+              "cosine": 0.9999929459834487,
+              "reference_l2": 0.004976999087737544,
+              "observed_l2": 0.004967254777271946
+            },
+            "gates": {
+              "relative_l2": 0.00272982353994488,
+              "cosine": 0.9999965505654802,
+              "reference_l2": 0.0986172899781703,
+              "observed_l2": 0.09868849092060848
+            }
+          }
+        },
+        "megatron": {
+          "ce": 5.933168053627014,
+          "delta_ce": -9.006261825561523e-05,
+          "logits": {
+            "relative_l2": 0.002742654233590119,
+            "cosine": 0.9999962388831792,
+            "reference_l2": 66802.58568086775,
+            "observed_l2": 66801.60760671183
+          },
+          "top1_changed": 63,
+          "parameter_tensors": 304,
+          "grads": {
+            "all": {
+              "relative_l2": 0.0036548450874198425,
+              "cosine": 0.9999934241131513,
+              "reference_l2": 0.5935515160197349,
+              "observed_l2": 0.5938097970007316
+            },
+            "backbone": {
+              "relative_l2": 0.003685742589365254,
+              "cosine": 0.9999932906994972,
+              "reference_l2": 0.585267959509223,
+              "observed_l2": 0.58549490769441
+            },
+            "routing": {
+              "relative_l2": 0.002324178355133616,
+              "cosine": 0.9999995105659526,
+              "reference_l2": 0.09881709235368176,
+              "observed_l2": 0.09902417925923283
+            },
+            "projection": {
+              "relative_l2": 0.003170079879060647,
+              "cosine": 0.9999962087464384,
+              "reference_l2": 0.003831101496723409,
+              "observed_l2": 0.0038370911262746886
+            },
+            "bias": {
+              "relative_l2": 0.0015877328678188583,
+              "cosine": 0.9999991018660929,
+              "reference_l2": 0.004976999087737544,
+              "observed_l2": 0.004981242072665399
+            },
+            "gates": {
+              "relative_l2": 0.002324247971709679,
+              "cosine": 0.999999518766523,
+              "reference_l2": 0.0986172899781703,
+              "observed_l2": 0.09882434941383045
+            }
+          }
+        }
+      },
+      "attnres": {
+        "torch_ce": 5.426609218120575,
+        "torch_repeat": {
+          "ce": 5.426609218120575,
+          "delta_ce": 0.0,
+          "logits": {
+            "relative_l2": 0.0,
+            "cosine": 1.0,
+            "reference_l2": 86737.76883408889,
+            "observed_l2": 86737.76883408889
+          },
+          "top1_changed": 0,
+          "parameter_tensors": 167,
+          "grads": {
+            "all": {
+              "relative_l2": 0.000639525893821707,
+              "cosine": 0.9999997959994579,
+              "reference_l2": 0.9205907066543042,
+              "observed_l2": 0.9205916044628463
+            },
+            "backbone": {
+              "relative_l2": 0.0012423636324726214,
+              "cosine": 0.999999230216157,
+              "reference_l2": 0.42978460167725785,
+              "observed_l2": 0.4297895505183432
+            },
+            "routing": {
+              "relative_l2": 0.00030465594793437496,
+              "cosine": 0.9999999537052868,
+              "reference_l2": 0.8141083744437175,
+              "observed_l2": 0.8141067770708695
+            },
+            "depth_queries": {
+              "relative_l2": 0.00030465594793437496,
+              "cosine": 0.9999999537052868,
+              "reference_l2": 0.8141083744437175,
+              "observed_l2": 0.8141067770708695
+            }
+          }
+        },
+        "previous": {
+          "ce": 5.4265812039375305,
+          "delta_ce": -2.8014183044433594e-05,
+          "logits": {
+            "relative_l2": 0.001910133319806638,
+            "cosine": 0.9999981756686868,
+            "reference_l2": 86737.76883408889,
+            "observed_l2": 86737.431008913
+          },
+          "top1_changed": 43,
+          "parameter_tensors": 167,
+          "grads": {
+            "all": {
+              "relative_l2": 0.0036805171353309343,
+              "cosine": 0.9999932908072705,
+              "reference_l2": 0.9205907066543042,
+              "observed_l2": 0.9208977451670871
+            },
+            "backbone": {
+              "relative_l2": 0.0045410872971471585,
+              "cosine": 0.9999896948902974,
+              "reference_l2": 0.42978460167725785,
+              "observed_l2": 0.4298078205638543
+            },
+            "routing": {
+              "relative_l2": 0.0034021064102609656,
+              "cosine": 0.9999943065403475,
+              "reference_l2": 0.8141083744437175,
+              "observed_l2": 0.8144433033894841
+            },
+            "depth_queries": {
+              "relative_l2": 0.0034021064102609656,
+              "cosine": 0.9999943065403475,
+              "reference_l2": 0.8141083744437175,
+              "observed_l2": 0.8144433033894841
+            }
+          }
+        }
+      }
+    }
+  },
+  "mhc_short_runs": {
+    "torch": {
+      "step_seconds": 5.613592146895826,
+      "step_time_iqr": [
+        5.6034784954972565,
+        5.6227578883990645
+      ],
+      "peak_gib": 66.24066162109375,
+      "tokens_per_second": 186792.3376976783,
+      "relative_to_standard": 3.004279478448016,
+      "step50_lm_ce": 5.795636780560017,
+      "val_bpb": {
+        "0": 3.154244163624767,
+        "50": 1.7552032201212704
+      },
+      "paired_train_ce_mae": 0.0,
+      "initial_parameters_sha256": "ba464a7ecbdbcc13df5150b95d5ed06549112effc1a0a1d7422d3eb0538e9014",
+      "kernel_hash": null,
+      "parameter_groups_and_schedule_match": true,
+      "all_eight_packed_buffers_and_cursors_match": true
+    },
+    "previous": {
+      "step_seconds": 2.904930998571217,
+      "step_time_iqr": [
+        2.9005707148462534,
+        2.916397920344025
+      ],
+      "peak_gib": 64.65179443359375,
+      "tokens_per_second": 360964.16765690455,
+      "relative_to_standard": 1.5546595400844971,
+      "step50_lm_ce": 5.813779219985008,
+      "val_bpb": {
+        "0": 3.154244163624767,
+        "50": 1.753747113672662
+      },
+      "paired_train_ce_mae": 0.025877988636493682,
+      "initial_parameters_sha256": "ba464a7ecbdbcc13df5150b95d5ed06549112effc1a0a1d7422d3eb0538e9014",
+      "kernel_hash": "83379498508c5939adcbd4f1c19cc3331df7d0bc9807f8d6e2104cc99c5759c9",
+      "parameter_groups_and_schedule_match": true,
+      "all_eight_packed_buffers_and_cursors_match": true
+    },
+    "automodel": {
+      "step_seconds": 2.554507803171873,
+      "step_time_iqr": [
+        2.5501269018277526,
+        2.5628149737603962
+      ],
+      "peak_gib": 64.28436279296875,
+      "tokens_per_second": 410480.6408099468,
+      "relative_to_standard": 1.367120227081043,
+      "step50_lm_ce": 5.725392788648605,
+      "val_bpb": {
+        "0": 3.154244163624767,
+        "50": 1.7339648240653065
+      },
+      "paired_train_ce_mae": 0.07158871933817863,
+      "initial_parameters_sha256": "ba464a7ecbdbcc13df5150b95d5ed06549112effc1a0a1d7422d3eb0538e9014",
+      "kernel_hash": "fd539abd24f5c074f83e60cfde99337bfb7e1710f703eddc1f9a06c6700c3f2b",
+      "parameter_groups_and_schedule_match": true,
+      "all_eight_packed_buffers_and_cursors_match": true
+    },
+    "megatron": {
+      "step_seconds": 2.671923347748816,
+      "step_time_iqr": [
+        2.666778248269111,
+        2.6797718103043735
+      ],
+      "peak_gib": 64.30120849609375,
+      "tokens_per_second": 392442.39580580033,
+      "relative_to_standard": 1.4299586203580412,
+      "step50_lm_ce": 5.784472540020943,
+      "val_bpb": {
+        "0": 3.154244163624767,
+        "50": 1.7517638037559322
+      },
+      "paired_train_ce_mae": 0.050301311910152434,
+      "initial_parameters_sha256": "ba464a7ecbdbcc13df5150b95d5ed06549112effc1a0a1d7422d3eb0538e9014",
+      "kernel_hash": "32c0c210ff43d794646aeab6df53e211d0856a75ec8fb8b9b1b9609dae5a812f",
+      "parameter_groups_and_schedule_match": true,
+      "all_eight_packed_buffers_and_cursors_match": true
+    }
+  },
+  "next_standard_seconds": 1.8685319349169731,
+  "nanochat_mhc_step_over_baseline": 1.3845082340368593,
+  "mHC_reference_run": "2026-11-29-residual-kernel-parity.md",
+  "upstream_revisions": {
+    "Automodel": "cb998c99824d4a832574a23541b86ce7e36bd856",
+    "Megatron-LM": "3355ea7af1becccd7a100a0e8d6c231554515a03"
+  },
+  "automodel_synthetic_checks": {
+    "mhc": {
+      "worst_logits_relative_l2": 0.01574682630598545,
+      "worst_site_gradient_relative_l2": 0.007743175141513348
+    },
+    "mhc_official_no_ve": {
+      "worst_logits_relative_l2": 0.01580924727022648,
+      "worst_site_gradient_relative_l2": 0.007743175141513348
+    }
+  },
+  "megatron_synthetic_checks": {
+    "mhc_official_no_ve": {
+      "worst_logits_relative_l2": 0.01564127765595913,
+      "worst_site_gradient_relative_l2": 0.008180726319551468
+    }
+  }
+}
