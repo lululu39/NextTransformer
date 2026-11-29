@@ -55,6 +55,11 @@ admission and within 2% cumulatively. Never change any of these to help one meth
 
 - Use the ordinary fork research launcher for mHC and Block AttnRes, with or without attention VE. It selects the NeMo AutoModel mHC stream kernels or NeMo Triton Block AttnRes. Use the native Torch entrypoint for reference comparisons. See the [launcher and backend mapping](nexttransformer/runtime/residual_kernels/README.md) and [selection record](docs/runs/2026-11-29-nemo-mhc-gradient-parity.md).
 
+## Experiment queues
+
+- On an individual training or evaluation failure, record its traceback, last complete checkpoint and job status, then immediately hand the GPUs to the next authorized independent job. Keep explicit dependencies and cancellation requests. Resume a failed job separately in the order the owner requests.
+- When a new backend is used with CORE, preflight its real variable-length scorer on all 22 tasks and verify that training can run afterward. Limit checks to the methods requested.
+
 ## Running things
 
 - `python -m nexttransformer.train` runs in research mode by default; leaderboard runs need `--formal` and an

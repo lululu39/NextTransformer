@@ -32,6 +32,7 @@ def install(trainer):
     native_build = trainer.build_model
     native_identity = trainer.software_identity
     native_load = trainer.load_checkpoint
+    native_core = trainer.evaluate_core
     formal = False
     identity = {}
 
@@ -50,6 +51,29 @@ def install(trainer):
             residual_kernels.attach(model)
             identity = kernel_identity(backend)
         return model
+
+    def evaluate_core(model, *args, **kwargs):
+        if identity.get("residual_kernel_backend") == "nemo-automodel-mhc-v1":
+            import torch
+
+            # CORE scores one variable-length example at a time. Keep the same
+            # NeMo operators while avoiding static training-graph specialization.
+            with torch.compiler.set_stance("force_eager"):
+                return native_core(model, *args, **kwargs)
+        if identity.get("residual_kernel_backend") == "nemo-attnres-triton-v1":
+            from nexttransformer.runtime.residual_kernels.attnres_triton import _attn_res_fwd_kernel
+
+            # The upstream tuner keys on token count. During serial per-rank
+            # CORE, select its existing 2048-column, four-warp forward config.
+            # With one candidate Triton launches the same JIT without timing.
+            candidates = _attn_res_fwd_kernel.configs
+            selected = next(c for c in candidates if c.kwargs["C"] == 2048 and c.num_warps == 4)
+            _attn_res_fwd_kernel.configs = [selected]
+            try:
+                return native_core(model, *args, **kwargs)
+            finally:
+                _attn_res_fwd_kernel.configs = candidates
+        return native_core(model, *args, **kwargs)
 
     def software_identity(config, sparse_backend="reference"):
         return native_identity(config, sparse_backend) | identity
@@ -75,6 +99,7 @@ def install(trainer):
     trainer.build_model = build_model
     trainer.software_identity = software_identity
     trainer.load_checkpoint = load_checkpoint
+    trainer.evaluate_core = evaluate_core
 
 
 if __name__ == "__main__":

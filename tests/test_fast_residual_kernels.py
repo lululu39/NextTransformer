@@ -69,6 +69,7 @@ def test_fork_backend_selection_and_attnres_resume(monkeypatch):
         parse=lambda argv: SimpleNamespace(formal="--formal" in argv),
         build_model=lambda config, device, seed: config.method,
         software_identity=lambda config, sparse_backend: {},
+        evaluate_core=lambda *args, **kwargs: None,
         load_checkpoint=lambda: {"state": {"software": legacy.copy()}},
     )
     install(trainer)
