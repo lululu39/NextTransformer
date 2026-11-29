@@ -16,3 +16,9 @@ Use the existing ClimbMix training stream from the beginning for every run, 23 l
 Run ordinary validation BPB every 250 updates and full CORE-22 at updates 8,000 and 16,000 with maximum context 2,048 and all questions. Retain both full checkpoints for each model. The queue verifies all 22 task results and both checkpoints before the next model starts. Track the four trainings in [the personal W&B project](https://wandb.ai/yibozhong657-none/nexttransformer-chordres) under the group `no-ve-16k-residuals`.
 
 All four configurations passed their cost fingerprints. Eight-rank sharded preflight checks compare retained parameter initialization and optimizer settings to the actual VE-on controls and exercise finite forward/backward gradients. A first-site hook checks fixed zero velocity in both Chords. A fresh production-shaped three-update preflight precedes each full segment.
+
+## Verified launch
+
+The [live no-VE mHC run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/280c7358) started from scratch at revision `9f7518f` after the three-update full-batch preflight. All eight production ranks confirmed the NeMo AutoModel backend, no attention VE and 749,569,314 parameters. The first production update reached LM loss 10.39769365 and gradient norm 0.43547112. The remaining three models are queued in the order above.
+
+The VE-on static Chord control was stopped at step 9,180 and has an 8,000-step CORE-22 result. Its paired comparison at 16,000 will only have the no-VE endpoint from this queue. [VE-on static run record](2026-11-28-static-six-zero-start-full49b.md)
