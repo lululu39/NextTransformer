@@ -58,7 +58,7 @@ admission and within 2% cumulatively. Never change any of these to help one meth
 ## Experiment queues
 
 - On an individual training or evaluation failure, record its traceback, last complete checkpoint and job status, then immediately hand the GPUs to the next authorized independent job. Keep explicit dependencies and cancellation requests. Resume a failed job separately in the order the owner requests.
-- When a new backend is used with CORE, preflight its real variable-length scorer on all 22 tasks and verify that training can run afterward. Limit checks to the methods requested.
+- Consider the impact on the run’s evaluations for every change. Limit checks to the scope the owner requests. For a new backend used with CORE, exercise the real variable-length scorer across its 22 tasks and verify that training resumes afterward.
 
 ## Running things
 
