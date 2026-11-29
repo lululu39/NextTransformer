@@ -9,3 +9,7 @@ This run follows the completed 16,000-step validation, CORE and checkpoint of [n
 ## Verified production handoff
 
 Standard completed both full CORE evaluations. Its 16k endpoint reached 0.78792343 BPB and 19.54190 CORE ×100, with retained 8k and 16k checkpoints. Eight GPUs then completed three full-batch preflight updates for the static model. All 351 shared initial parameter tensors and initial logits matched the paired dynamic model. All eight production ranks verified 273 static entries in the native auxiliary group with no token projections, no modulation scales, 12 native VE tables and fixed zero initial velocity. The [static full-budget run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/739875dd) started at step zero with LM loss 10.39769365 and initial validation BPB 3.16874171. Its implementation is frozen at `1bb897e`.
+
+## November 29 status
+
+The owner stopped static Chord at logged update 9,180. The latest complete recovery checkpoint is at update 9,000. The successor queue was paused before the stop. The subsequent GPU work was the [bounded kernel comparison](2026-11-29-residual-kernel-parity.md).

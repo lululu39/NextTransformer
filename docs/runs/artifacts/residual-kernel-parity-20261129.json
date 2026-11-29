@@ -1,0 +1,275 @@
+{
+  "world_size": 8,
+  "gpu": "H100 80GB",
+  "global_tokens_per_step": 1048576,
+  "steps": 50,
+  "steady_steps": [
+    11,
+    50
+  ],
+  "attention_ve": true,
+  "compile": false,
+  "nanochat_commit": "ce3963cdcb7c998216a1606181107a016de82881",
+  "TE_source_version": "2.20.2",
+  "methods": {
+    "mhc": {
+      "costs": {
+        "torch": {
+          "step_seconds": 5.613592146895826,
+          "p25": 5.6034784954972565,
+          "p75": 5.6227578883990645,
+          "tokens_per_second": 186792.33795881382,
+          "peak_gib": 66.24066162109375
+        },
+        "triton": {
+          "step_seconds": 2.904930998571217,
+          "p25": 2.9005707148462534,
+          "p75": 2.916397920344025,
+          "tokens_per_second": 360964.1679881681,
+          "peak_gib": 64.65179443359375
+        }
+      },
+      "speedup": 1.9324356239982488,
+      "val_bpb_reference": {
+        "0": 3.154244163624767,
+        "50": 1.7552032201212704
+      },
+      "val_bpb_triton": {
+        "0": 3.154244163624767,
+        "50": 1.753747113672662
+      },
+      "lm_delta_mean": 0.009470052421092987,
+      "lm_delta_mae": 0.025877988636493682,
+      "lm_delta_max": 0.14526192098855972,
+      "last_10_mean_delta": 0.004955627769231796,
+      "init_sha256": "ba464a7ecbdbcc13df5150b95d5ed06549112effc1a0a1d7422d3eb0538e9014",
+      "paired_groups": true,
+      "identical_lr_schedule": true,
+      "loss_samples": [
+        {
+          "step": 1,
+          "torch": 10.397693648934364,
+          "triton": 10.397693648934364
+        },
+        {
+          "step": 5,
+          "torch": 9.347403034567833,
+          "triton": 9.347350656986237
+        },
+        {
+          "step": 10,
+          "torch": 8.509515568614006,
+          "triton": 8.480476573109627
+        },
+        {
+          "step": 20,
+          "torch": 6.794697321951389,
+          "triton": 6.81779096275568
+        },
+        {
+          "step": 30,
+          "torch": 6.480772562325001,
+          "triton": 6.505407512187958
+        },
+        {
+          "step": 40,
+          "torch": 6.052365660667419,
+          "triton": 6.122295290231705
+        },
+        {
+          "step": 50,
+          "torch": 5.795636780560017,
+          "triton": 5.813779219985008
+        }
+      ],
+      "all_eight_data_cursors_and_buffers_match": true,
+      "same_weights": {
+        "step": 50,
+        "tokens": 131072,
+        "reference_ce": 5.858052845341959,
+        "triton_ce": 5.8580686178871275,
+        "mean_abs_token_delta_ce": 0.0016466613905095073,
+        "changed_top1_fraction": 0.0009918212890625
+      },
+      "model_hash": "c75f4a05151ce00a8a4848220fcf333064bef7a7f8e715bb00900b2047478a8e",
+      "eval_tokens": 1048576,
+      "attn_backend": "fa3",
+      "kernel_hash": "83379498508c5939adcbd4f1c19cc3331df7d0bc9807f8d6e2104cc99c5759c9",
+      "microbatch": 8,
+      "accumulation": 8,
+      "torch": "2.9.1+cu128",
+      "triton": "3.5.1"
+    },
+    "attnres": {
+      "costs": {
+        "torch": {
+          "step_seconds": 2.785268940962851,
+          "p25": 2.7737791589461267,
+          "p75": 2.7923095780424774,
+          "tokens_per_second": 376472.09148994007,
+          "peak_gib": 49.049996852874756
+        },
+        "triton": {
+          "step_seconds": 2.138874747790396,
+          "p25": 2.1338547402992845,
+          "p75": 2.1458046403713524,
+          "tokens_per_second": 490246.65024149034,
+          "peak_gib": 48.55412244796753
+        }
+      },
+      "speedup": 1.3022122701856311,
+      "val_bpb_reference": {
+        "0": 3.1542435845984427,
+        "50": 1.55569593647082
+      },
+      "val_bpb_triton": {
+        "0": 3.1542435845984427,
+        "50": 1.5484623053600324
+      },
+      "lm_delta_mean": -0.019191085696220397,
+      "lm_delta_mae": 0.03359186679124832,
+      "lm_delta_max": 0.1680755913257599,
+      "last_10_mean_delta": -0.10276438146829606,
+      "init_sha256": "abc82dc289cb7fe910b42981fba6f328fc4f8b06ab65eaaff5ff301aa5a55667",
+      "paired_groups": true,
+      "identical_lr_schedule": true,
+      "loss_samples": [
+        {
+          "step": 1,
+          "torch": 10.39769297838211,
+          "triton": 10.39769297838211
+        },
+        {
+          "step": 5,
+          "torch": 9.45985223352909,
+          "triton": 9.461487606167793
+        },
+        {
+          "step": 10,
+          "torch": 7.458924859762192,
+          "triton": 7.480588212609291
+        },
+        {
+          "step": 20,
+          "torch": 6.032749980688095,
+          "triton": 6.032016351819038
+        },
+        {
+          "step": 30,
+          "torch": 5.697977304458618,
+          "triton": 5.760596610605717
+        },
+        {
+          "step": 40,
+          "torch": 5.459840051829815,
+          "triton": 5.433177292346954
+        },
+        {
+          "step": 50,
+          "torch": 5.160407096147537,
+          "triton": 5.099969565868378
+        }
+      ],
+      "all_eight_data_cursors_and_buffers_match": true,
+      "same_weights": {
+        "step": 50,
+        "tokens": 131072,
+        "reference_ce": 5.2463557488678845,
+        "triton_ce": 5.246359133813215,
+        "mean_abs_token_delta_ce": 0.0031033803075217747,
+        "changed_top1_fraction": 0.0021514892578125
+      },
+      "model_hash": "0f831ad7ade636f7b8ca73a4ec5eb7357e7b851debafc8193446c7ecbd66eada",
+      "eval_tokens": 1048576,
+      "attn_backend": "fa3",
+      "kernel_hash": "83379498508c5939adcbd4f1c19cc3331df7d0bc9807f8d6e2104cc99c5759c9",
+      "microbatch": 8,
+      "accumulation": 8,
+      "torch": "2.9.1+cu128",
+      "triton": "3.5.1"
+    }
+  },
+  "baseline_relative_speed": {
+    "metric": "method step seconds divided by within-suite baseline step seconds",
+    "next": {
+      "time_statistic": "median of steps 11-50 on same host and benchmark entrypoint",
+      "baseline_model_hash": "348c8f69afed2f0f67d4f0563b693d68f48d55b4f15953c4ed4fcc952ff5458c",
+      "standard_iqr_seconds": [
+        1.8649289328604937,
+        1.8749300362542272
+      ],
+      "steady_seconds": {
+        "mhc": 2.904930998571217,
+        "attnres": 2.138874747790396,
+        "baseline": 1.8685319349169731
+      },
+      "torch_seconds": {
+        "mhc": 5.613592146895826,
+        "attnres": 2.785268940962851,
+        "baseline": 1.8685319349169731
+      },
+      "triton_ratios": {
+        "mhc": 1.5546595400844971,
+        "attnres": 1.1446819333518299,
+        "baseline": 1.0
+      },
+      "torch_ratios": {
+        "mhc": 3.004279478448016,
+        "attnres": 1.4906188590705636,
+        "baseline": 1.0
+      }
+    },
+    "nanochat": {
+      "time_statistic": "W&B full-run steady_step_seconds",
+      "runs": {
+        "baseline": {
+          "name": "vanilla-baseline-zero-s42-1b",
+          "url": "https://wandb.ai/yibozhong657-none/nanochat-1b/runs/a2793a7e",
+          "source_baseline": "self",
+          "hardware": "NVIDIA H100 80GB HBM3",
+          "width": 512,
+          "depth": 8,
+          "seq": 2048,
+          "batch_tokens": 32768,
+          "microbatch": 16,
+          "backend": "fa2",
+          "steps": 30518,
+          "steady_step_seconds": 0.06769787583219804
+        },
+        "mhc": {
+          "name": "vanilla-mhc-zero-s42-1b",
+          "url": "https://wandb.ai/yibozhong657-none/nanochat-1b/runs/b4e0525d",
+          "source_baseline": "a2793a7e",
+          "hardware": "NVIDIA H100 80GB HBM3",
+          "width": 512,
+          "depth": 8,
+          "seq": 2048,
+          "batch_tokens": 32768,
+          "microbatch": 16,
+          "backend": "fa2",
+          "steps": 30518,
+          "steady_step_seconds": 0.09372826651648308
+        },
+        "attnres": {
+          "name": "vanilla-attnres-zero-s42-1b",
+          "url": "https://wandb.ai/yibozhong657-none/nanochat-1b/runs/d38f2bd0",
+          "source_baseline": "a2793a7e",
+          "hardware": "NVIDIA H100 80GB HBM3",
+          "width": 512,
+          "depth": 8,
+          "seq": 2048,
+          "batch_tokens": 32768,
+          "microbatch": 16,
+          "backend": "fa2",
+          "steps": 30518,
+          "steady_step_seconds": 0.08031401876649037
+        }
+      },
+      "ratios": {
+        "baseline": 1.0,
+        "mhc": 1.3845082340368593,
+        "attnres": 1.1863595095001773
+      }
+    }
+  }
+}

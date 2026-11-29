@@ -16,3 +16,7 @@ Both ablations passed full-width, full-depth eight-rank sharded forward/backward
 ## Revised queue order
 
 Standard completed the requested 16k segment and both CORE-22 evaluations. The owner inserted the [46,875-step static zero-start Chord with VE enabled](2026-11-28-static-six-zero-start-full49b.md) immediately after Standard. The original no-VE dynamic zero-start Chord remains queued after the static run's completed training and endpoint audit, using the same 16k recipe.
+
+## November 29 status
+
+The owner paused this queue on November 29 before stopping static Chord. No-VE Standard is complete and no-VE Chord is pending. The eight GPUs subsequently ran the [bounded VE-on kernel comparison](2026-11-29-residual-kernel-parity.md).

@@ -75,3 +75,5 @@ this package or a function listed in `REVIEWED`.
   version needs `tests/test_speedups.py` to pass, since it pins ATen's reduction order. A change to a
   patched function needs the patch reviewed, then its hash updated in `REVIEWED`.
 - The kernels are pure elementwise and reduction code without `tl.dot`, and nothing here is tied to one GPU generation.
+
+The fork also provides [fused mHC and Block AttnRes kernels](../residual_kernels/README.md) for research-mode comparisons on the native residual models.

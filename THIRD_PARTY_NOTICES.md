@@ -38,9 +38,15 @@ SOFTWARE.
 ## Method references
 
 Method implementations are written from the papers and the pinned reference repositories listed in the
-[source notes](https://interactive-active-ai.github.io/NextTransformer/docs/methods/sources/); no CUDA or
-Triton kernel source is copied. Linear-attention training on GPUs calls the separately installed
+[source notes](https://interactive-active-ai.github.io/NextTransformer/docs/methods/sources/). Linear-attention training on GPUs calls the separately installed
 [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) package (MIT License).
+
+## Optional residual kernels
+
+The CUDA sources for log-space mHC Sinkhorn and Block AttnRes in
+`nexttransformer/runtime/residual_kernels/` include adapted NVIDIA code under
+Apache License 2.0. See the [per-file provenance](nexttransformer/runtime/residual_kernels/README.md)
+and [license](nexttransformer/runtime/residual_kernels/LICENSE-Apache-2.0).
 
 ## Website
 

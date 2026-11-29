@@ -1,0 +1,14 @@
+{
+  "name": "attnres_no_ve",
+  "family": "residual",
+  "title": "Block AttnRes without attention value embeddings",
+  "options": {
+    "attention_value_embeddings": false
+  },
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
