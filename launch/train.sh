@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch nexttransformer.train with torchrun, on one node or on each node of a multi-node job.
+# Launch the fork trainer with torchrun, on one node or on each node of a multi-node job.
 #
 #   One node with eight GPUs:
 #     launch/train.sh --config configs/baseline/dense_full.json --output runs/dense_full --formal
@@ -40,7 +40,7 @@ else
           --nproc-per-node "$NPROC_PER_NODE")
 fi
 
-COMMAND=("$PYTHON" -m torch.distributed.run "${LAUNCH[@]}" -m nexttransformer.train "$@")
+COMMAND=("$PYTHON" -m torch.distributed.run "${LAUNCH[@]}" -m launch.train_residual_kernels "$@")
 if [[ "${DRY_RUN:-0}" == 1 ]]; then
   printf '%q ' "${COMMAND[@]}"; echo
   exit 0

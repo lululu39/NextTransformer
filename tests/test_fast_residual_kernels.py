@@ -11,7 +11,7 @@ def relative(a,b):
 def test_router_and_depth_gradients():
     from nexttransformer.runtime.residual_kernels.attnres import DepthMix
     from nexttransformer.runtime.residual_kernels.sinkhorn import LogSinkhorn
-    from nexttransformer.runtime.residual_kernels import mhc
+    from nexttransformer.runtime import nemo_mhc as mhc
     device=torch.device('cuda',torch.cuda.current_device())
     rng=torch.Generator(device=device).manual_seed(711+device.index)
     def sample(shape,dtype=torch.float32):
@@ -51,3 +51,41 @@ def test_router_and_depth_gradients():
         got=torch.autograd.grad(y,[*sources,q],grad)
         for i,(l,t) in enumerate(zip(got,ref,strict=True)):
             assert torch.isfinite(l).all() and relative(l,t)<.035,(entries,i,relative(l,t))
+
+
+def test_fork_backend_selection_and_attnres_resume(monkeypatch):
+    """The old shared fingerprint also belongs to retired mHC and cannot migrate it."""
+    from types import SimpleNamespace
+    from launch.train_residual_kernels import install
+    from nexttransformer.runtime import residual_kernels
+
+    legacy = {
+        "residual_kernel_backend": "nanochat-triton-v1",
+        "residual_kernel_sha256": "83379498508c5939adcbd4f1c19cc3331df7d0bc9807f8d6e2104cc99c5759c9",
+    }
+    attached = []
+    monkeypatch.setattr(residual_kernels, "attach", attached.append)
+    trainer = SimpleNamespace(
+        parse=lambda argv: SimpleNamespace(formal="--formal" in argv),
+        build_model=lambda config, device, seed: config.method,
+        software_identity=lambda config, sparse_backend: {},
+        load_checkpoint=lambda: {"state": {"software": legacy.copy()}},
+    )
+    install(trainer)
+    for method, selected in residual_kernels.METHODS.items():
+        cfg = SimpleNamespace(method=method)
+        trainer.parse([])
+        trainer.build_model(cfg, torch.device("cuda"), 42)
+        assert attached[-1] == method
+        identity = trainer.software_identity(cfg)
+        assert identity["residual_kernel_backend"] == selected
+        restored = trainer.load_checkpoint()["state"]["software"]
+        assert restored == (identity if method.startswith("attnres") else legacy)
+
+    count = len(attached)
+    for method, flags in (("mhc", ["--formal"]), ("attnres_full_canon_abcd", []), ("residual_standard", [])):
+        cfg = SimpleNamespace(method=method)
+        trainer.parse(flags)
+        trainer.build_model(cfg, torch.device("cuda"), 42)
+        assert trainer.software_identity(cfg) == {}
+    assert len(attached) == count

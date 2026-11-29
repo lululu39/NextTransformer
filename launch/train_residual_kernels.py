@@ -1,57 +1,80 @@
-"""Train native NextTransformer mHC or Block AttnRes with fused CUDA kernels."""
+"""Fork training launcher with the selected NeMo residuals on research CUDA runs."""
 
+import os
 from hashlib import sha256
 from pathlib import Path
 
 
-def install(trainer, *, mhc_backend=None):
+def kernel_identity(backend):
     from nexttransformer.runtime import residual_kernels
 
-    backend = residual_kernels
-    if mhc_backend == "automodel":
-        from nexttransformer.runtime import nemo_mhc as backend
-    elif mhc_backend == "megatron":
-        from nexttransformer.runtime import megatron_mhc as backend
-    elif mhc_backend is not None:
-        raise ValueError(f"Unknown mHC backend {mhc_backend!r}")
+    package = Path(residual_kernels.__file__).parent
+    if backend == "nemo-automodel-mhc-v1":
+        files = (package / "sinkhorn.py", package.parent / "nemo_mhc.py")
+    elif backend == "nemo-attnres-triton-v1":
+        files = (package / "attnres.py", package / "attnres_triton.py")
+    else:
+        raise ValueError(f"Unknown residual backend {backend!r}")
+    digest = sha256()
+    for path in files:
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return {
+        "residual_kernel_backend": backend,
+        "residual_kernel_sha256": digest.hexdigest(),
+    }
 
+
+def install(trainer):
+    from nexttransformer.runtime import residual_kernels
+
+    native_parse = trainer.parse
     native_build = trainer.build_model
     native_identity = trainer.software_identity
-    native_parse = trainer.parse
-
-    def build_model(config, device, seed):
-        model = native_build(config, device, seed)
-        return backend.attach(model)
-
-    def software_identity(config, sparse_backend="reference"):
-        record = native_identity(config, sparse_backend)
-        package = Path(residual_kernels.__file__).parent
-        digest = sha256()
-        paths = sorted(package.glob("*.py"))
-        if mhc_backend:
-            paths = [package / "sinkhorn.py", package.parent / "nemo_mhc.py"]
-        if mhc_backend == "megatron":
-            paths.extend(sorted(Path(backend.__file__).parent.glob("*.py")))
-        for path in paths:
-            digest.update(path.name.encode())
-            digest.update(path.read_bytes())
-        record["residual_kernel_backend"] = (
-            f"nemo-{mhc_backend}-mhc-v1" if mhc_backend else "nanochat-triton-v1"
-        )
-        record["residual_kernel_sha256"] = digest.hexdigest()
-        return record
+    native_load = trainer.load_checkpoint
+    formal = False
+    identity = {}
 
     def parse(argv=None):
+        nonlocal formal
         args = native_parse(argv)
-        if args.formal:
-            raise ValueError(
-                "BF16 residual kernels use research mode. Formal speedups require bitwise parity."
-            )
+        formal = args.formal
         return args
+
+    def build_model(config, device, seed):
+        nonlocal identity
+        model = native_build(config, device, seed)
+        identity = {}
+        backend = residual_kernels.METHODS.get(config.method)
+        if backend and not formal and device.type == "cuda":
+            residual_kernels.attach(model)
+            identity = kernel_identity(backend)
+        return model
+
+    def software_identity(config, sparse_backend="reference"):
+        return native_identity(config, sparse_backend) | identity
+
+    def load_checkpoint(*args, **kwargs):
+        saved = native_load(*args, **kwargs)
+        if identity.get("residual_kernel_backend") != "nemo-attnres-triton-v1":
+            return saved
+        previous = saved["state"]["software"]
+        # The old AttnRes signature hashed both methods. Only migrate the exact
+        # archived build when both retained files still match byte for byte.
+        if (
+            identity["residual_kernel_sha256"]
+            == "798e50a81358de548f4e974f7bdc9cea511ddb0defbf202e3b9b1c931fb9d85e"
+            and previous.get("residual_kernel_backend") == "nanochat-triton-v1"
+            and previous.get("residual_kernel_sha256")
+            == "83379498508c5939adcbd4f1c19cc3331df7d0bc9807f8d6e2104cc99c5759c9"
+        ):
+            previous.update(identity)
+        return saved
 
     trainer.parse = parse
     trainer.build_model = build_model
     trainer.software_identity = software_identity
+    trainer.load_checkpoint = load_checkpoint
 
 
 if __name__ == "__main__":
@@ -60,5 +83,6 @@ if __name__ == "__main__":
     bootstrap_runtime()
     import nexttransformer.train as trainer
 
+    trainer.rank_kernel_caches(os.environ)
     install(trainer)
     trainer.main()

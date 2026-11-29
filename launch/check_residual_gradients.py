@@ -53,7 +53,7 @@ def compare(args, device, rank, world, after_first_backward=None):
     from nexttransformer.models.lm import build_model
     from nexttransformer.protocol.spec import load_config
     from nexttransformer.runtime.data import BestFitStream
-    from nexttransformer.runtime import megatron_mhc, nemo_mhc, residual_kernels
+    from nexttransformer.runtime import residual_kernels
 
     project = Path(__file__).resolve().parents[1]
     site = json.loads(Path(args.site_config).read_text())
@@ -74,13 +74,9 @@ def compare(args, device, rank, world, after_first_backward=None):
         "packed_batch_digests": hashes,
         "methods": {},
     }
-    for method, checkpoint, candidates in [
-        (
-            "mhc",
-            args.mhc_checkpoint,
-            ("torch", "torch_repeat", "previous", "automodel", "megatron"),
-        ),
-        ("attnres", args.attnres_checkpoint, ("torch", "torch_repeat", "previous")),
+    for method, checkpoint in [
+        ("mhc", args.mhc_checkpoint),
+        ("attnres", args.attnres_checkpoint),
     ]:
         result["methods"][method] = {}
         config = load_config(project / "configs/residual" / f"{method}.json")
@@ -88,17 +84,13 @@ def compare(args, device, rank, world, after_first_backward=None):
             weights = torch.load(
                 checkpoint, mmap=True, map_location="cpu", weights_only=True
             )["model"]
-        for backend in candidates:
+        for backend in ("torch", "torch_repeat", residual_kernels.METHODS[method]):
             model = build_model(config, device, 42)
             model.load_state_dict(weights)
             model.set_training_stage(50)
             model.set_step(50)
-            if backend in ("previous", "automodel", "megatron"):
-                {
-                    "previous": residual_kernels,
-                    "automodel": nemo_mhc,
-                    "megatron": megatron_mhc,
-                }[backend].attach(model)
+            if backend == residual_kernels.METHODS[method]:
+                residual_kernels.attach(model)
             wrapped = DistributedDataParallel(
                 model, device_ids=[device.index], broadcast_buffers=False
             )

@@ -1,6 +1,6 @@
 # GPU kernel parity for mHC and Block AttnRes
 
-The local NextTransformer methods use an optional fused Triton forward and backward in the existing BF16 environment. mHC uses NVIDIA TransformerEngine 2.20.2 log-Sinkhorn and fused four-stream reads and writes. Block AttnRes uses the NeMo kernels from nanochat with the original eight groups and final read. The seeded models, optimizer and data pipeline come from the native NextTransformer builder. [Implementation and launch commands](../../nexttransformer/runtime/residual_kernels/README.md)
+The local NextTransformer methods use an optional fused Triton forward and backward in the existing BF16 environment. mHC uses NVIDIA TransformerEngine 2.20.2 log-Sinkhorn and fused four-stream reads and writes. Block AttnRes uses the NeMo kernels from nanochat with the original eight groups and final read. The seeded models, optimizer and data pipeline come from the native NextTransformer builder. [Implementation and launch commands](https://github.com/lululu39/NextTransformer/blob/3a4ce6628f6896d02eafdb08ec62fec7e6969bcb/nexttransformer/runtime/residual_kernels/README.md)
 
 ## VE-on training comparison
 

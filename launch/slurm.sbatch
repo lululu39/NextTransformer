@@ -28,4 +28,4 @@ srun --nodes="$SLURM_NNODES" --ntasks="$SLURM_NNODES" --ntasks-per-node=1 --kill
   bash -c 'exec accelerate launch --config_file launch/accelerate.yaml \
     --num_machines "$SLURM_NNODES" --num_processes "$((SLURM_NNODES * NPROC_PER_NODE))" \
     --machine_rank "$SLURM_NODEID" --main_process_ip "$MASTER_ADDR" --main_process_port "$MASTER_PORT" \
-    --module nexttransformer.train "$@"' _ "$@"
+    --module launch.train_residual_kernels "$@"' _ "$@"

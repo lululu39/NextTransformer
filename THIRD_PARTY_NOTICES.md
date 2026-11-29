@@ -48,7 +48,7 @@ The CUDA sources for log-space mHC Sinkhorn and Block AttnRes in
 Apache License 2.0. See the [per-file provenance](nexttransformer/runtime/residual_kernels/README.md)
 and [license](nexttransformer/runtime/residual_kernels/LICENSE-Apache-2.0).
 
-The optional NeMo AutoModel stream operations in `nexttransformer/runtime/nemo_mhc.py` include adapted NVIDIA source under [Apache License 2.0](nexttransformer/runtime/residual_kernels/LICENSE-Apache-2.0). The optional Megatron Core stream operators retain their [NVIDIA license](nexttransformer/runtime/megatron_mhc/LICENSE).
+The optional NeMo AutoModel stream operations in `nexttransformer/runtime/nemo_mhc.py` include adapted NVIDIA source under [Apache License 2.0](nexttransformer/runtime/residual_kernels/LICENSE-Apache-2.0).
 
 ## Website
 

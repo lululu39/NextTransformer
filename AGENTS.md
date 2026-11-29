@@ -51,6 +51,10 @@ admission and within 2% cumulatively. Never change any of these to help one meth
 - Keep named controls, historical runs, their initialization, and checkpoint
   configs intact. Document protocol exceptions separately for upstream submissions.
 
+## Residual comparison backends on this fork
+
+- Use the ordinary fork research launcher for mHC and Block AttnRes, with or without attention VE. It selects the NeMo AutoModel mHC stream kernels or NeMo Triton Block AttnRes. Use the native Torch entrypoint for reference comparisons. See the [launcher and backend mapping](nexttransformer/runtime/residual_kernels/README.md) and [selection record](docs/runs/2026-11-29-nemo-mhc-gradient-parity.md).
+
 ## Running things
 
 - `python -m nexttransformer.train` runs in research mode by default; leaderboard runs need `--formal` and an

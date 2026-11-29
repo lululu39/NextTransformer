@@ -1,6 +1,6 @@
 # NeMo mHC speed and same-checkpoint gradients
 
-The two optional mHC paths use the NextTransformer BF16 router projection and zero initialization, its gate definitions, its 20 rounds of column-first log-Sinkhorn and its sum readout. The router function is compiled for both. AutoModel supplies its compiled stream collapse and expand. Megatron Core supplies the Triton stream read and write kernels, the Triton write backward and its native Torch aggregate backward. Both run in the existing training environment. [Source provenance and launch commands](../../nexttransformer/runtime/residual_kernels/README.md)
+The two optional mHC paths use the NextTransformer BF16 router projection and zero initialization, its gate definitions, its 20 rounds of column-first log-Sinkhorn and its sum readout. The router function is compiled for both. AutoModel supplies its compiled stream collapse and expand. Megatron Core supplies the Triton stream read and write kernels, the Triton write backward and its native Torch aggregate backward. Both run in the existing training environment. [Source provenance and launch commands](https://github.com/lululu39/NextTransformer/blob/3794f5b736aebc88dc0ff2ef53070817f4c1e030/nexttransformer/runtime/residual_kernels/README.md)
 
 ## Eight-H100 real-data timing
 
@@ -34,7 +34,7 @@ Separate eight-rank sharded forward/backward checks exercised the full-width no-
 
 The JSON also records individual mHC projection, bias and gate gradient groups, gradient norms, input/target hashes per rank and software digests. [Measurements](artifacts/nemo-mhc-gradient-comparison-20261129.json)
 
-Reproduce the same-weight audit with the GPUs, site configuration and two native Torch model checkpoints:
+To reproduce every row, use the [comparison revision](https://github.com/lululu39/NextTransformer/tree/3794f5b736aebc88dc0ff2ef53070817f4c1e030) and the two native Torch model checkpoints. The current audit compares the two retained backends against Torch and a Torch repeat.
 
 ```bash
 torchrun --standalone --nproc-per-node=8 -m launch.check_residual_gradients \
@@ -43,3 +43,11 @@ torchrun --standalone --nproc-per-node=8 -m launch.check_residual_gradients \
   --attnres-checkpoint /path/to/attnres/checkpoint_00000050/model.pt \
   --output /path/to/gradient-comparison.json
 ```
+
+## Fork decision
+
+The fork adopted NeMo AutoModel for mHC and NeMo Triton for Block AttnRes on November 29, 2026. Both VE settings use these implementations for research training. At matched seed, initialization, data and learning rates, AutoModel mHC ran at 2.555 s/step (previous stream kernels 2.905, Megatron Core 2.672). The selected Block AttnRes ran at 2.139 s/step (native Torch 2.785). The full-gradient relative L2 differences from native Torch on the paired 16,384-token batch were 0.330% for AutoModel and 0.368% for Block AttnRes.
+
+The previous custom mHC stream kernels, the Megatron Core operators and their dedicated comparison launcher were retired from the active tree. The [previous mHC stream implementation](https://github.com/lululu39/NextTransformer/blob/3794f5b736aebc88dc0ff2ef53070817f4c1e030/nexttransformer/runtime/residual_kernels/mhc.py), [Megatron Core implementation](https://github.com/lululu39/NextTransformer/tree/3794f5b736aebc88dc0ff2ef53070817f4c1e030/nexttransformer/runtime/megatron_mhc) and [historical launcher](https://github.com/lululu39/NextTransformer/blob/3794f5b736aebc88dc0ff2ef53070817f4c1e030/launch/train_nemo_mhc.py) are preserved at this revision. Use it for exact continuation of runs using a retired backend. The active mHC still uses the TE log-Sinkhorn kernel. [Current fork launcher](../../nexttransformer/runtime/residual_kernels/README.md)
+
+After cleanup, the fork launcher selected the expected backend for all four registered configurations on eight H100s. Each full-width, full-depth model passed an FSDP forward and backward on 128 synthetic tokens per rank with nonzero residual branches and finite gradients for all trainable parameters. The retained compute source files match their timed revisions byte for byte.
