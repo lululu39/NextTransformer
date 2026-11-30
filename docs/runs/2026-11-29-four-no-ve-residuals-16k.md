@@ -22,3 +22,11 @@ All four configurations passed their cost fingerprints. Eight-rank sharded prefl
 The [live no-VE mHC run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/280c7358) started from scratch at revision `9f7518f` after the three-update full-batch preflight. All eight production ranks confirmed the NeMo AutoModel backend, no attention VE and 749,569,314 parameters. The first production update reached LM loss 10.39769365 and gradient norm 0.43547112. The remaining three models are queued in the order above.
 
 The VE-on static Chord control was stopped at step 9,180 and has an 8,000-step CORE-22 result. Its paired comparison at 16,000 will only have the no-VE endpoint from this queue. [VE-on static run record](2026-11-28-static-six-zero-start-full49b.md)
+
+## November 30 handoff
+
+The no-VE mHC run completed 16,000 updates. Validation BPB and CORE-22 (×100) were 0.780190 and 20.189 at step 8,000 and 0.764918 and 23.153 at step 16,000. Both checkpoints and both 22-task evaluations passed the queue's endpoint checks.
+
+The owner stopped the no-VE static Chord run after its last logged update at step 6,070. The complete eight-rank checkpoint at 6,000 was retained. At that step, validation BPB was 0.793413 for static Chord and 0.786045 for mHC. Mean training CE over the 100 logged updates from steps 5,010 through 6,000 was 2.612724 for static Chord and 2.589382 for mHC. [Static Chord run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/9b429869) · [mHC run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/280c7358)
+
+The same queue started token-dependent no-VE Chord from scratch. All eight ranks completed the first optimizer update with 752,248,802 parameters and 46 Chord control sites. Training CE was 10.397694 and gradient norm was 0.421288. The segment target is step 16,000. No-VE Block AttnRes is the next scheduled run, also through step 16,000. [Token-dependent Chord run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/35c04306)
