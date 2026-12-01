@@ -7,3 +7,9 @@ The existing fused read supplies one normalized lookahead tensor p to both the b
 All eight ranks verified the fused operator and gradients against a separate differentiable FP64 definition and checked the parent forward when p equals h. A three-update production-shape preflight included finite backward passes and a complete eight-rank checkpoint. All 443 named parameter tensors and the initial logits matched the reference. The formal production launch at revision 39d99df158cb was admitted with zero findings and started with validation BPB 3.16874171. The first production training CE was 10.39769365 with gradient norm 0.421289.
 
 At each scheduled validation the first rank-zero minibatch samples every 32nd token. Each sublayer reports RMS(p − h), RMS(h_next − p), RMS(h_next − h), and the fraction of sampled tokens whose new position is strictly closer in Euclidean distance to p than to h. These statistics describe the model trained with the new write origin.
+
+## Full-budget continuation
+
+The owner extended this run to 46,875 updates (49.152B input tokens) on the original schedule. The 2,000-update boundary remains a saved screening checkpoint. The continuation is configured to restore that full eight-rank checkpoint, keep the same W&B ID, and complete the six scheduled CORE-22 evaluations and final independent BPB. The owner decides any performance-based early stop.
+
+The personal W&B workspace places the run's 193 layer and control diagnostics in the collapsed run_specific section. The ongoing run retains its metric keys across both segments. New Chord runs publish these diagnostics under the run_specific prefix, leaving validation BPB, input-token count, duration and the smoke flag in the validation section.

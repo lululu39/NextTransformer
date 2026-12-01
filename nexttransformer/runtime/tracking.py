@@ -37,6 +37,11 @@ def native_metric_names(prefix, architecture):
     return set()
 
 
+# These numeric evaluation fields are shared across Chord runs. New Chord
+# diagnostics stay out of the main validation section in W&B.
+CHORD_VALIDATION_FIELDS = frozenset({"val_bpb", "bpb", "input_tokens", "seconds", "smoke"})
+
+
 def metric_payload(event, model_config, profile='core'):
     """Select cloud metrics without mutating the full local event."""
     if profile not in ('core', 'full'):
@@ -55,9 +60,11 @@ def metric_payload(event, model_config, profile='core'):
             for index, item in enumerate(value): flatten(f'{name}/{index+1}', item)
         elif isinstance(value, dict):
             for key, item in value.items(): flatten(f'{name}/{key}', item)
+    chord_validation = prefix == 'validation' and (getattr(model_config, 'method', '') or '').startswith('chordres_')
     for name in sorted(names):
         if name in event:
-            flatten(f'{prefix}/{name}', event[name])
+            group = 'run_specific' if chord_validation and name not in CHORD_VALIDATION_FIELDS else prefix
+            flatten(f'{group}/{name}', event[name])
     return values
 
 
