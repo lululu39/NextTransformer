@@ -13,3 +13,21 @@ At each scheduled validation the first rank-zero minibatch samples every 32nd to
 The owner extended this run to 46,875 updates (49.152B input tokens) on the original schedule. The 2,000-update boundary remains a saved screening checkpoint. The continuation is configured to restore that full eight-rank checkpoint, keep the same W&B ID, and complete the six scheduled CORE-22 evaluations and final independent BPB. The owner decides any performance-based early stop.
 
 The personal W&B workspace places the run's 193 layer and control diagnostics in the collapsed run_specific section. The ongoing run retains its metric keys across both segments. New Chord runs publish these diagnostics under the run_specific prefix, leaving validation BPB, input-token count, duration and the smoke flag in the validation section.
+
+## Screen endpoint
+
+| Update | Standard Chord BPB | Independent drift BPB | Lookahead anchor BPB | Anchor − Standard |
+|---|---:|---:|---:|---:|
+| 0 | 3.168742 | 3.168742 | 3.168742 | +0.000000 |
+| 250 | 0.990453 | 0.990153 | 0.996298 | +0.005845 |
+| 500 | 0.903479 | 0.903201 | 0.907547 | +0.004067 |
+| 750 | 0.865083 | 0.864958 | 0.867462 | +0.002379 |
+| 1000 | 0.845358 | 0.844994 | 0.847602 | +0.002244 |
+| 1250 | 0.832232 | 0.832127 | 0.834422 | +0.002190 |
+| 1500 | 0.823103 | 0.823814 | 0.825300 | +0.002197 |
+| 1750 | 0.816920 | 0.816870 | 0.819371 | +0.002450 |
+| 2000 | 0.811408 | 0.811543 | 0.813242 | +0.001834 |
+
+Median seconds per update over the common logged points after update 100 were 2.165 for the anchor and 2.128 for the parent control. The step-2,000 checkpoint contains all eight rank shards. The original schedule first evaluates CORE at 8,000 updates.
+
+[Training and validation intervals](artifacts/chord-lookahead-anchor-2k-trajectory.csv) · [Per-site offset, correction, total displacement and closer-point fraction](artifacts/chord-lookahead-anchor-2k-geometry.csv)
