@@ -1,0 +1,39 @@
+{
+  "checkpoints": {
+    "control": {
+      "step": 46875,
+      "run": "61fdbef5",
+      "method": "chordres_update_soft_force",
+      "revision": "2ad650e7ad717aad15e3b004d4ff757dd180d925",
+      "sha256": "7235ae09ef18aac70f9e6e7428034d3ab9e54c9802bd15088c67db043c26fff5",
+      "tokenizer": "06258dc0044b6198c6fa8ba75c5b3bbaeaeab44f4804b464d9ce5f5e3797ec54",
+      "dataset": "7f37aebc75cf8b451fd9c9a1b19d71a6012f7f94678bf5dfbcb23aa12f6c5474",
+      "lock": "9fc6e8f91af41d0278acf513e25da562cd0ea34e0fcc5ff94aaeb8e24f8cbffb"
+    },
+    "anchor": {
+      "step": 10500,
+      "run": "6c82dd35",
+      "method": "chordres_lookahead_anchor",
+      "revision": "39d99df158cb5751a7802c76fbb39d3ba2e69f03",
+      "sha256": "8c45ababe464b5c14ca1276f1258d0c9f52109b69591a52191085f5c8031e435",
+      "tokenizer": "06258dc0044b6198c6fa8ba75c5b3bbaeaeab44f4804b464d9ce5f5e3797ec54",
+      "dataset": "7f37aebc75cf8b451fd9c9a1b19d71a6012f7f94678bf5dfbcb23aa12f6c5474",
+      "lock": "9fc6e8f91af41d0278acf513e25da562cd0ea34e0fcc5ff94aaeb8e24f8cbffb"
+    }
+  },
+  "sequences": 128,
+  "sequence_length": 2048,
+  "native_tokens_forwarded_per_model": 262144,
+  "measured_tokens_per_model": 16369,
+  "sample_stride": 16,
+  "random_partition_seeds": [
+    20261201,
+    20261202,
+    20261203,
+    20261204
+  ],
+  "panel_sha256": "cb42ef0ea3bfdbc1d681dc9f29f85099dc263fd57b5aad428a1a6a21816bd03c",
+  "max_write_reconstruction_rms": 0.0023211438674479723,
+  "peak_memory_reserved_gib": 5.189453125,
+  "equal_uninstrumented_final_hidden_first_sequence_per_rank": true
+}
