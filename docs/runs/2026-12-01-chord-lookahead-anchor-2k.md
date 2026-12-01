@@ -31,3 +31,7 @@ The personal W&B workspace places the run's 193 layer and control diagnostics in
 Median seconds per update over the common logged points after update 100 were 2.165 for the anchor and 2.128 for the parent control. The step-2,000 checkpoint contains all eight rank shards. The original schedule first evaluates CORE at 8,000 updates.
 
 [Training and validation intervals](artifacts/chord-lookahead-anchor-2k-trajectory.csv) · [Per-site offset, correction, total displacement and closer-point fraction](artifacts/chord-lookahead-anchor-2k-geometry.csv)
+
+## Verified continuation past update 2,000
+
+All eight ranks restored the complete step-2,000 checkpoint under the original model, optimizer, data stream, software and evaluation settings. The same online run recorded update 2,010 at 2,107,637,760 cumulative input tokens. The continuation targets update 46,875. Validation BPB at the handoff was 0.81324228, versus 0.81140833 for the fixed-zero Chord control.
