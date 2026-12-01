@@ -9,3 +9,7 @@ The frozen source revision is `e72c4396340e`. The model configuration, training 
 ## Verified launch
 
 The separate eight-rank preflight completed three full-batch optimizer updates, including finite gradients for Wv and a complete checkpoint. All 443 shared tensors and the initial logits matched the zero-velocity control. The production run started independently with `--resume never`. All eight first-update receipts confirmed fresh initialization, the auxiliary AdamW peak LR of 0.000848528137 and the Wv Muon peak LR of 0.028284271247. Step-zero validation BPB was 3.16874171. The first production update had training CE 10.39769365 and gradient norm 0.421289.
+
+## Owner-requested handoff
+
+The owner stopped this run after logged update 630 to give the eight GPUs to the [direct velocity drift screen](2026-12-01-chord-velocity-drift-2k.md). The complete eight-rank checkpoint at step 500 was retained.
