@@ -1,0 +1,57 @@
+{
+  "run": "61fdbef5",
+  "method": "chordres_update_soft_force",
+  "step": 46875,
+  "sha256": "7235ae09ef18aac70f9e6e7428034d3ab9e54c9802bd15088c67db043c26fff5",
+  "revision": "2ad650e7ad717aad15e3b004d4ff757dd180d925",
+  "panel_sha256": "b2223da53b3dc34282d0065a16a3f0fcb8d0b38952563f6e531422ddf314023d",
+  "head_constant_fp32": 38.30305760889486,
+  "head_calibration_sequences": 32,
+  "gate_mean_fit_sequences": 128,
+  "first_test_sequences": 128,
+  "second_test_sequences": 128,
+  "study_precision": "native BF16, FP32 softcap and log probabilities",
+  "memory_cap_gib": 8,
+  "weight_and_tokenizer_source": "original 46,875-update checkpoint and ClimbMix validation stream",
+  "peak_reserved_gib": 5.181640625,
+  "native_head_parity": [
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    },
+    {
+      "logit_max": 0.0,
+      "ce_delta": 0.0
+    }
+  ],
+  "code_sha256": {
+    "probe.py": "7346ca1c03dc4a979a8a30e605d9d58e8ebf6d4700111efa3c18154805ce8424",
+    "local_probe.py": "b2764d0899e73e82cf47e06c5fa3b00d803d0b4da800d15718a13035aeb323ab",
+    "movement.py": "7a4177d9a3fa8d6fb7c6c725004978c3c77d9b7b85c78e112f05f7df26183360",
+    "parallel_check.py": "a35a6c501dca96046edebccea3fdea94f103b8ae06c5b0ae18e05af78dca0f0b"
+  }
+}
