@@ -1,7 +1,7 @@
 """Screen the velocity drift method on the native schedule and measure its position contribution."""
 import torch
 
-from launch.chord_token_metrics import wrap_validation
+from launch.chord_screen import install_screen
 
 
 def measure_drift(evaluate):
@@ -38,23 +38,7 @@ def measure_drift(evaluate):
 
 
 def install(trainer, target_step=2000):
-    original_parse, original_schedule = trainer.parse, trainer.set_schedule
-    options = None
-
-    def parse(argv=None):
-        nonlocal options
-        options = original_parse(argv)
-        return options
-
-    def schedule(optimizer, step, config):
-        if not options.smoke_steps and step + 1 == target_step:
-            # Stop through the native segment path after this update, validation and checkpoint.
-            options.max_wall_hours = 1e-12
-        return original_schedule(optimizer, step, config)
-
-    trainer.parse = parse
-    trainer.set_schedule = schedule
-    trainer.evaluate_bpb = measure_drift(wrap_validation(trainer.evaluate_bpb))
+    install_screen(trainer, target_step, measure_drift)
 
 
 if __name__ == "__main__":

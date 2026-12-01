@@ -1,0 +1,5 @@
+# Position correction from the lookahead point
+
+Each attention or MLP sublayer obtains its ordinary lookahead point p from the existing fused six-control Chord read, including its native BF16 rounding and normalization. The branch and position update consume the same tensor p. The position becomes the unit-RMS retraction of p plus the parent's directionally scaled soft force. The force decomposition still uses the incoming velocity. The tangent velocity write uses the entire realized displacement from the previous position h to the new position. With zero force, the new position is the unit-RMS retraction of p.
+
+The model retains fixed initial velocity zero, learned h-dependent lookahead μ, and exactly the parent parameter set. The fused write sends the position-origin gradient into the shared lookahead read. The screening launcher uses the original training schedule and records per-site lookahead offset, correction and total movement on a sample of the first validation minibatch. [Paired control](../chordres_update_soft_force/README.md)
