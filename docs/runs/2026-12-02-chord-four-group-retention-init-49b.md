@@ -9,3 +9,7 @@ The native 46,875 updates cover 49.152B tokens with the same ClimbMix stream, se
 The [fresh online run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/58c270d6) uses implementation `5c50c0be7b46`. Every rank verified the four effective retention values and both 0.5 writes. The eight-GPU comparison against the original four-group initialization found exactly 180 differing bias entries; all remaining parameters and initial logits matched bitwise. Three full-batch optimizer updates and a bounded CORE check (22 tasks, at most 32 examples per task) completed before the launch. The production CORE protocol retains its original full example counts.
 
 The original run ended at its last logged update 2400. The new run uses the same 1,356,231,536 parameters, data manifest, tokenizer and native learning-rate schedule. Its initial validation BPB was 3.16873985 and first training CE was 10.39768459. At the matched early timing points (updates 10, 20 and 30) median elapsed time per update was 2.170 s versus 2.172 s for the uniform control.
+
+## First paired validation
+
+After 250 updates (262,144,000 training tokens), validation BPB was 0.994901 for staggered retention and 0.997027 for uniform retention, a paired difference of -0.002126.
