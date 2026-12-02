@@ -15,3 +15,11 @@ The production run reproduced initial BPB 3.16874171, first training CE 10.39769
 ## Full-budget continuation
 
 The owner extended this run to **46,875 total updates (49.152B tokens)** during its first training segment. That segment already uses the full native learning-rate schedule starting at step zero. The continuation is armed to pick up the complete eight-rank checkpoint at update 2,000, retain a copy of that endpoint and restore the model, sharded optimizer, per-rank data cursor and RNG. It uses the same [online run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/70c7adeb), output directory, frozen implementation and model configuration. The next segment removes the 2,000-update exit and follows the original validation, CORE and checkpoint cadence through the final audit.
+
+## CORE evaluation repair and owner pause
+
+The run reached update 8,000 and recorded validation BPB 0.77794391. The first HellaSwag evaluation stopped when the fixed-shape compiled coefficient transform reached its eight-graph recompilation limit on different prompt lengths. Two automatic retries from update 7,500 encountered the same exception. The native trainer runs scheduled evaluations before saving the rolling checkpoint, leaving 7,500 as the latest recoverable update.
+
+The inference transform now compiles the same pointwise coefficient formula with a dynamic token-row dimension and static control widths (six and fifteen). Gradient-enabled training retains the fixed-shape implementation. Each of eight H100s passed a 30-shape coefficient comparison plus the original gradient oracle. On eight distinct 4 × 127 token inputs with the trained checkpoint, all 4,064 positions had bitwise-identical full logits between the previous and repaired execution.
+
+A separate read-only eight-GPU evaluation of the step-7,500 checkpoint completed all 22 official CORE tasks with the registered 2,048-token left crop in 471.8 seconds; CORE ×100 was 20.234. This diagnostic is kept outside the training metrics. The owner paused training after the repair. A future continuation from 7,500 uses the same W&B ID and frozen training source, with the repaired coefficient transform scoped to CORE evaluation.

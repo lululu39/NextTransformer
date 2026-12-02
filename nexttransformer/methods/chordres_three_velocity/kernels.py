@@ -7,7 +7,15 @@ from nexttransformer.methods.chordres_honly_free.kernels import _gate_partials
 from . import coefficients, FORCE_TAU, GATE_EPS
 
 
-fused_coefficients = torch.compile(coefficients, fullgraph=True, dynamic=False)
+from .inference import inference_coefficients
+
+_training_coefficients = torch.compile(coefficients, fullgraph=True, dynamic=False)
+
+
+def fused_coefficients(z, bias, scales):
+    if torch.is_grad_enabled():
+        return _training_coefficients(z, bias, scales)
+    return inference_coefficients(z, bias, scales)
 
 
 @triton.jit

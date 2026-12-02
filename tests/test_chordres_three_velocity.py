@@ -69,3 +69,23 @@ def test_cuda_three_velocity_vjp():
         grads0 = torch.autograd.grad(target,ref,tuple(g.double() for g in upstream))
         for a,y in zip((*outputs,*grads),(*target,*grads0),strict=True):
             compare(a,y,.018)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA inference kernel")
+@torch.no_grad()
+def test_variable_length_inference_coefficients():
+    from nexttransformer.methods.chordres_three_velocity.kernels import fused_coefficients
+    from nexttransformer.methods.chordres_three_velocity import coefficients
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    rng = torch.Generator(device=device).manual_seed(7500)
+    # Both layouts, singletons, block boundaries and more shapes than Dynamo's
+    # default graph limit, including lengths observed in the failing CORE task.
+    for k in (6, 15):
+        bias = torch.randn(k-3, device=device, generator=rng)
+        scales = torch.randn(2 if k == 6 else 3, device=device, generator=rng)
+        for i, length in enumerate((1, 2, 41, 63, 64, 65, 88, 91, 93, 109, 112, 116, 127, 128, 2048)):
+            z = torch.randn(1+i%4, length, k, device=device, generator=rng)
+            expected = coefficients(z, bias, scales)
+            actual = fused_coefficients(z, bias, scales)
+            torch.testing.assert_close(actual, expected, rtol=1e-5, atol=2e-6)

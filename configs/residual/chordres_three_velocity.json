@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "2998683ee219fe80eb01fbb93a5f39166e9a9596d8dd965036da525aec15e305",
+    "method_source_hash": "4f50393f869d2753e3571224b21e63a9e2a9e409f14d3597a8d349d9ac650c96",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4700101710.44073,
     "relative_error": 0.005929157375559324,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/chordres-three-velocity-v1/chordres_three_velocity.json"
+    "cost_record": "../../evidence/costs/chordres-three-velocity-inference-v2/chordres_three_velocity.json"
   }
 }
