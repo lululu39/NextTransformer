@@ -1,0 +1,12 @@
+{
+  "name": "chordres_channel_groups4_beta_ladder",
+  "family": "residual",
+  "title": "Four Chord channel groups with staggered initial velocity retention",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
