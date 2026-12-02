@@ -5,3 +5,9 @@ Compare four independent 384-channel Chord groups against the [single-group refe
 The launch gates cover fused outputs and gradients against four independent instances of the native Chord operator, variable-length inference, three full-batch updates and the native CORE evaluator. The formal run starts independently at step zero. Group-wise normalization changes the initial hidden directions relative to the single-group baseline.
 
 [Method](../../nexttransformer/methods/chordres_channel_groups4/) · [Configuration](../../configs/residual/chordres_channel_groups4.json)
+
+## Verified launch
+
+The [fresh online run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/c040bd15) uses implementation `aba3876b9d1e`. All eight H100 ranks verified the grouped read/write outputs and derivatives against four independent parent calls and exercised 30 variable input shapes. The three-step preflight completed the uncapped 22-task CORE suite with the native 2,048-token left crop in 350.7 seconds. The fused whole model's initial logits matched the four-group oracle bitwise. All 169 common backbone tensors match the single-group control. The candidate has 1,356,231,536 parameters, an increase of 1,230 from independent group biases and modulation scales. The previous 3h run last logged update 2,980, retaining its pre-existing checkpoint at 2,500.
+
+Formal training reproduced the unmodified reference schedule, software environment, tokenizer and data manifest. Initial validation was 3.16873985 BPB. The first native training update had CE 10.39768459. Median time across logged updates 10, 20 and 30 was 2.172 s for four channel groups, 2.147 s for one group and 2.486 s for three full positions.
