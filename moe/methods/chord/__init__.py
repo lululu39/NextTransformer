@@ -4,25 +4,35 @@ import math
 import torch
 from torch import nn
 
-from moe.model import Masks, MoELM, segments
+from moe.model import Masks, MoELM, initialize_parameters, segments
 from moe.methods.chord.loss import linear_ce
 from nexttransformer.methods.chordres_channel_groups4_beta_ladder import INITIAL_RETENTIONS
 from nexttransformer.methods.chordres_update_soft_force import token_reference_read, unit_rms, write
 
 
 class Connection(nn.Module):
-    def __init__(self, width, groups, terminal):
+    def __init__(self, width, groups, terminal, init_std):
         super().__init__()
         self.groups, self.count = groups, 3 if terminal else 6
-        # The native MoE optimizer uses Adam for vectors. A zero-initialized
-        # matrix in its MuonH group would have a permanently zero norm.
-        self.weight = nn.Parameter(torch.empty(self.count * width))
+        self.init_std = init_std
+        if init_std is None:
+            # Previously saved configs use a flat Adam parameter initialized to zero.
+            shape = (self.count * width,)
+        elif groups == 1:
+            shape = (self.count, width)
+        else:
+            # MuonH updates each head as its own matrix, like its batched expert matrices.
+            shape = (groups, self.count, width // groups)
+        self.weight = nn.Parameter(torch.empty(shape))
         self.bias = nn.Parameter(torch.empty(groups * self.count))
         self.scales = nn.Parameter(torch.empty(groups * (2 if terminal else 3)))
 
     @torch.no_grad()
     def reset_parameters(self):
-        self.weight.zero_()
+        if self.init_std is None:
+            self.weight.zero_()
+        else:
+            nn.init.normal_(self.weight, std=self.init_std)
         b = self.bias.view(self.groups, self.count)
         b.zero_()
         b[:, 1:3].fill_(math.log(math.expm1(.05)))
@@ -57,8 +67,8 @@ class ChordBlock(nn.Module):
     def __init__(self, block, config, layer):
         super().__init__()
         self.block = block
-        self.attn_site = Connection(config.width, self.groups, False)
-        self.ffn_site = Connection(config.width, self.groups, layer == config.layers - 1)
+        self.attn_site = Connection(config.width, self.groups, False, config.option("init_std"))
+        self.ffn_site = Connection(config.width, self.groups, layer == config.layers - 1, config.option("init_std"))
 
     def forward(self, state, cos_sin, masks):
         block = self.block
@@ -73,6 +83,21 @@ class ChordBlock(nn.Module):
 
 class ChordLM(MoELM):
     groups = 1
+
+    @torch.no_grad()
+    def initialize(self):
+        # Draw every backbone weight in the same order as the additive baseline.
+        # Only then draw the extra Chord matrices, so they cannot shift the seed
+        # of a later attention, router, expert, norm or output head.
+        self.reset_buffers()
+        for module in self.children():
+            if module is self.blocks:
+                for wrapper in module:
+                    initialize_parameters(wrapper.block, self.config)
+            else:
+                initialize_parameters(module, self.config)
+        self._init_hook(self)
+        return self
 
     def next_token_logits(self, idx):
         """Return the native final-position scores without a full-sequence FP32 copy."""

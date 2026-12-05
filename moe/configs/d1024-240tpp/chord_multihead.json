@@ -88,16 +88,18 @@
     "qb_group_rows": 8,
     "init_scale": 0.5,
     "document_token": 100257,
-    "options": {},
+    "options": {
+      "init_std": 0.006
+    },
     "scale": "formal"
   },
-  "model_hash": "83758ff1124b09d13d6a1ba93629cdc222244b7c614d40c66278ebd7867a762f",
+  "model_hash": "02397aa9973b51474d825e0349f9c4736ae6d88f0e38fa638bf0aec75278acb4",
   "calibration": {
     "status": "admitted",
     "cost_record": "moe/evidence/costs/d1024-240tpp/chord_multihead.json",
     "flops_per_token": 1695350784.0,
     "relative_gap": 0.0004677183682793018,
-    "source_sha256": "41d4b625bb1e64ae83d3e4f98197169f079f66bfa5bc908e47bdcf7d12c643a5",
+    "source_sha256": "2d7887dfb7a2eba7a3e22a607b5115c71283dc2253ddd90f929b74428a8441c2",
     "torch": "2.9.1"
   }
 }

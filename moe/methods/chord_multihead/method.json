@@ -1,6 +1,6 @@
 {
   "name": "chord_multihead",
   "title": "Four group-local Chord heads",
-  "options": {},
+  "options": {"init_std": 0.006},
   "calibrate": "none"
 }

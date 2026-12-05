@@ -1,6 +1,6 @@
 {
   "name": "chord",
   "title": "Spherical Chord",
-  "options": {},
+  "options": {"init_std": 0.006},
   "calibrate": "none"
 }

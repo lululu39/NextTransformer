@@ -1,4 +1,6 @@
 """Checks specific to shared depth, the MoE optimizer and the tiled vocabulary head."""
+from dataclasses import replace
+
 import pytest
 import torch
 from torch.nn import functional as F
@@ -39,7 +41,7 @@ def test_recursive_state_crosses_the_shared_block_boundary(method):
 
 
 @pytest.mark.parametrize("method,groups", [("chord", 1), ("chord_multihead", 4)])
-def test_moe_controls_get_adam_and_preserve_marin_initialization(method, groups):
+def test_moe_controls_match_mhc_optimizer_and_preserve_marin_initialization(method, groups):
     def build(name):
         torch.manual_seed(42)
         return build_moe(config_for(name, "d1024-240tpp", debug=True)).train()
@@ -47,19 +49,42 @@ def test_moe_controls_get_adam_and_preserve_marin_initialization(method, groups)
     original = dict(baseline.named_parameters())
     for name, p in model.named_parameters():
         if ".attn_site." in name or ".ffn_site." in name:
-            assert group_of(name, p) == "adam"
+            if name.endswith(".weight"):
+                assert group_of(name, p) == "muonh"
+                assert p.ndim == (2 if groups == 1 else 3)
+            else:
+                assert group_of(name, p) == "adam"
         else:
-            torch.testing.assert_close(p, original[name.replace(".block.", ".")], rtol=0, atol=0)
+            base_name = name.replace(".block.", ".")
+            torch.testing.assert_close(p, original[base_name], rtol=0, atol=0)
+            assert group_of(name, p) == group_of(base_name, original[base_name])
     b = model.blocks[0].attn_site.bias.view(groups, 6)
     expected = [.5] if groups == 1 else [.2, .4, .6, .8]
     torch.testing.assert_close(b[:, 3].sigmoid(), b.new_tensor(expected))
-    assert model.blocks[0].attn_site.weight.count_nonzero() == 0
+    assert model.config.option("init_std") == config_for("mhc", "d1024-240tpp").option("init_std")
+    sites = [s for block in model.blocks for s in (block.attn_site, block.ffn_site)]
+    weights = torch.cat([s.weight.detach().flatten() for s in sites])
+    assert abs(weights.mean()) < .0005 and abs(weights.std() - .006) < .0005
+    for s in sites:
+        torch.testing.assert_close(s.scales, torch.full_like(s.scales, .01))
+        assert s.weight.shape[-2:] == (s.count, model.config.width // groups)
     assert model.blocks[-1].ffn_site.count == 3
     ids = torch.arange(24).view(2, 12)
     ids[:, :3] = model.config.document_token % model.config.vocab_size
     with torch.no_grad():
         model.eval()
         torch.testing.assert_close(model.next_token_logits(ids), model(ids)[:, -1], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("method", ["chord", "chord_multihead"])
+def test_saved_moe_config_without_init_std_keeps_flat_adam_checkpoints(method):
+    old = replace(config_for(method, "d1024-240tpp", debug=True), options=())
+    model = build_moe(old)
+    for block in model.blocks:
+        for site in (block.attn_site, block.ffn_site):
+            assert site.weight.ndim == 1 and site.weight.count_nonzero() == 0
+            assert group_of("weight", site.weight) == "adam"
+    build_moe(old).load_state_dict(model.state_dict(), strict=True)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 CUDA tiled linear CE")
