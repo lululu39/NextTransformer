@@ -1,7 +1,9 @@
 import pytest
 import torch
 
-from nexttransformer.methods.chordres_update_soft_force import token_reference_write
+from torch.nn import functional as F
+
+from nexttransformer.methods.chordres_update_soft_force import ChordSite, token_reference_write
 from nexttransformer.models.config import debug_config
 from nexttransformer.models.lm import build_model
 
@@ -82,3 +84,53 @@ def test_cuda_oracle():
     df,=torch.autograd.grad(nxt,f0,probe)
     want=(probe.float()-probe.float().mean(-1,keepdim=True)).bfloat16()
     torch.testing.assert_close(df,want,rtol=.004,atol=1e-5)
+
+
+def expected_read(site, h, v, terminal):
+    normalized = F.rms_norm(h.float(),(h.shape[-1],),eps=1e-6)
+    proj = F.linear(normalized,site.token_weight)
+    groups = [0,1,1] if terminal else [0,1,1,2,2,2]
+    biases = [site.mu,site.steps]
+    if not terminal:
+        biases.extend((site.beta,site.velocity_gains))
+    z = torch.cat(biases) + proj * site.mix_scales[groups]
+    tail = torch.full_like(z,.5) if terminal else torch.cat((z[...,3:4].sigmoid(),z[...,4:]),-1)
+    controls = torch.cat((z[...,:1],F.softplus(z[...,1:3]),tail),-1)
+    offset=controls[...,:1]*v.float()
+    read=(h.float()+offset)*(1+offset.square().mean(-1,keepdim=True)).rsqrt()
+    return F.rms_norm(read.bfloat16(),(h.shape[-1],)), controls
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(),reason="requires the fused BF16 gates")
+def test_cuda_read_oracle():
+    tf32=torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32=False
+    try:
+        for width,terminal in ((1536,False),(96,True)):
+            site=ChordSite(width,terminal).cuda()
+            # Include a remainder in both the tile and reduction dimensions.
+            h,v=[torch.randn(1,263,width,device="cuda").bfloat16().requires_grad_() for _ in range(2)]
+            for starting in (True,False):
+                if not starting:
+                    with torch.no_grad():
+                        site.token_weight.normal_(std=.4/width**.5)
+                        scales=[0.,-.12] if terminal else [0.,-.12,.18]
+                        site.mix_scales.copy_(torch.tensor(scales,device="cuda"))
+                        site.mu.fill_(.2)
+                args=[h,v,*site.parameters()]
+                q,c=site(h,v)
+                rq,rc=expected_read(site,h,v,terminal)
+                torch.testing.assert_close(c,rc,atol=2e-6,rtol=1e-5)
+                assert (q.float()-rq.float()).norm()/rq.float().norm()<.004
+                for dq in (torch.zeros_like(q),torch.randn_like(q)):
+                    dc=torch.randn_like(c)
+                    got=torch.autograd.grad((q,c),args,(dq,dc),retain_graph=True)
+                    want=torch.autograd.grad((rq,rc),args,(dq,dc),retain_graph=True)
+                    for p,a,b in zip(args,got,want,strict=True):
+                        err=(a.float()-b.float()).norm()/b.float().norm().clamp_min(1e-8)
+                        assert torch.isfinite(a).all() and err<.015,(a.shape,err)
+                        if p is site.mix_scales:
+                            if starting: assert a.count_nonzero()==0
+                            else: assert torch.all(a!=0)
+    finally:
+        torch.backends.cuda.matmul.allow_tf32=tf32

@@ -33,6 +33,8 @@ Each configuration used eight devices, seed 42, real packed data and two full op
 | MoE Chord | 4,707,566,786 | 65.66 GiB |
 | MoE four-head Chord | 4,707,567,368 | 65.72 GiB |
 
+All eight ranks passed the independent BF16 read and write forward/backward oracles. The read check covers the terminal three-control site and the nonterminal six-control site, at initialization and with nonzero dynamic projections. [Kernel checks](../../tests/test_chordres_update_soft_force.py)
+
 Both final MoE checks peaked at 39.81 GiB per rank in MoE-CORE, including construction of the independent evaluation replica.
 
 The native MoE acceptance command uses the verified resource directory and a fresh scratch output directory.
