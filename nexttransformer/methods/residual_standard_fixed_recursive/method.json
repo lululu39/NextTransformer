@@ -1,0 +1,12 @@
+{
+  "name": "residual_standard_fixed_recursive",
+  "family": "looped",
+  "title": "Fixed recursive standard residual",
+  "options": {},
+  "shell": {
+    "layers": 15,
+    "mlp_width": 6144,
+    "window_pattern": "SSSL"
+  },
+  "layer_multiple": 1
+}

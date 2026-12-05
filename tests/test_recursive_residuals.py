@@ -28,12 +28,12 @@ def expanded_hidden(model, idx, parent):
     if parent == "attnres":
         native.depth_queries = torch.stack([model.depth_queries[2 * i + s] for i in order for s in (0, 1)]
                                             + [model.depth_queries[-1]])
-    else:
+    elif parent == "mhc":
         native.residual_maps = [model.residual_maps[2 * i + s] for i in order for s in (0, 1)]
     return ReferenceLM._residual_hidden(native, idx)
 
 
-@pytest.mark.parametrize("parent", ["attnres", "mhc"])
+@pytest.mark.parametrize("parent", ["residual_standard", "attnres", "mhc"])
 def test_tied_forward_and_gradients_match_native_expansion(parent):
     cfg = debug_config(parent + "_fixed_recursive", width=64)
     model = build_model(cfg, seed=42)
@@ -47,9 +47,14 @@ def test_tied_forward_and_gradients_match_native_expansion(parent):
             block.mlp.c_proj.weight.normal_(std=.02)
         if parent == "attnres":
             model.depth_queries.normal_(std=.07)
-        else:
+        elif parent == "mhc":
             for site in model.residual_maps:
                 site.projection.normal_(std=.03)
+    if parent == "residual_standard":
+        assert set(initialized) == set(dict(shell.named_parameters()))
+        assert {n for n, p in model.named_parameters() if not p.requires_grad} == {
+            "resid_lambdas", "x0_lambdas", "backout_lambda"
+        }
     idx = torch.arange(cfg.sequence_len)[None]
     actual, _ = model._ordinary_hidden(idx)
     blocks = [event for event in model.last_trace if event["kind"] == "block"]

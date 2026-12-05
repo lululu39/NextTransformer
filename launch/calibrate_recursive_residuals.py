@@ -54,8 +54,8 @@ def select(method, cache, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--methods", nargs="+", choices=("attnres_fixed_recursive", "mhc_fixed_recursive"),
-                        default=["attnres_fixed_recursive", "mhc_fixed_recursive"])
+    parser.add_argument("--methods", nargs="+", choices=("residual_standard_fixed_recursive", "attnres_fixed_recursive", "mhc_fixed_recursive"),
+                        default=["residual_standard_fixed_recursive", "attnres_fixed_recursive", "mhc_fixed_recursive"])
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("configs"))
     parser.add_argument("--results", type=Path, required=True)
