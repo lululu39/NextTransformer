@@ -2,10 +2,12 @@
 
 The fork uses NeMo AutoModel for four-stream mHC and NeMo Triton for eight-group Block AttnRes in CUDA BF16 research training. The local and Slurm launchers select the backend from the registered model configuration. Both the native VE-on controls and their attention-VE-off ablations use the selected backend.
 
-| Config in `configs/residual/` | Research backend |
+| Config | Research backend |
 |---|---|
 | `mhc.json`, `mhc_official_no_ve.json` | NeMo AutoModel compiled stream collapse and expand |
 | `attnres.json`, `attnres_no_ve.json` | NeMo Triton depth attention |
+| [Fixed recursive mHC](../../../configs/looped/mhc_fixed_recursive.json) | NeMo AutoModel compiled stream collapse and expand |
+| [Fixed recursive Block AttnRes](../../../configs/looped/attnres_fixed_recursive.json) | NeMo Triton depth attention |
 
 ```sh
 launch/train.sh --config configs/residual/mhc.json --output /path/to/run \

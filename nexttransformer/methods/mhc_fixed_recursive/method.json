@@ -1,0 +1,12 @@
+{
+  "name": "mhc_fixed_recursive",
+  "family": "looped",
+  "title": "Fixed recursive mHC",
+  "options": {},
+  "shell": {
+    "layers": 15,
+    "mlp_width": 6144,
+    "window_pattern": "SSSL"
+  },
+  "layer_multiple": 1
+}

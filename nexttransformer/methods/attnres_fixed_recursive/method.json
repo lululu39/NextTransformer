@@ -1,0 +1,17 @@
+{
+  "name": "attnres_fixed_recursive",
+  "family": "looped",
+  "title": "Fixed recursive Block AttnRes",
+  "options": {
+    "history_groups": 8
+  },
+  "shell": {
+    "layers": 15,
+    "mlp_width": 6144,
+    "window_pattern": "SSSL"
+  },
+  "layer_multiple": 1,
+  "debug_options": {
+    "history_groups": 2
+  }
+}
