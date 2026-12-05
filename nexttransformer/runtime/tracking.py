@@ -60,7 +60,7 @@ def metric_payload(event, model_config, profile='core'):
             for index, item in enumerate(value): flatten(f'{name}/{index+1}', item)
         elif isinstance(value, dict):
             for key, item in value.items(): flatten(f'{name}/{key}', item)
-    chord_validation = prefix == 'validation' and (getattr(model_config, 'method', '') or '').startswith('chordres_')
+    chord_validation = prefix == 'validation' and (getattr(model_config, 'method', '') or '').startswith(('chordres_', 'chord_'))
     for name in sorted(names):
         if name in event:
             group = 'run_specific' if chord_validation and name not in CHORD_VALIDATION_FIELDS else prefix

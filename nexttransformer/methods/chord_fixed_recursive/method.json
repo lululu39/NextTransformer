@@ -1,0 +1,12 @@
+{
+  "name": "chord_fixed_recursive",
+  "family": "looped",
+  "title": "Fixed recursive Chord",
+  "options": {},
+  "shell": {
+    "layers": 15,
+    "mlp_width": 6144,
+    "window_pattern": "SSSL"
+  },
+  "layer_multiple": 3
+}

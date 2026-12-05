@@ -1,13 +1,9 @@
-from dataclasses import replace
-
 import pytest
 import torch
 
-from launch.train_chord_control_lr import set_control_lr
 from nexttransformer.methods.chordres_update_soft_force import token_reference_write
 from nexttransformer.models.config import debug_config
 from nexttransformer.models.lm import build_model
-from nexttransformer.training.optimizer import build_optimizer
 
 
 def definition(h, v, f, c):
@@ -28,18 +24,9 @@ def definition(h, v, f, c):
     return nxt, beta * carried + gp * along + gt * (chord - along)
 
 
-def test_paired_parameters_and_reference():
+def test_model_backward_and_reference_write():
     cfg = debug_config("chordres_update_soft_force")
     model = build_model(cfg, seed=42)
-    control = build_model(replace(cfg, method="chordres_honly_mhc_mix"), seed=42)
-    a,b = dict(model.named_parameters()),dict(control.named_parameters())
-    assert a.keys()==b.keys()
-    assert all(torch.equal(p,b[k]) and p.requires_grad==b[k].requires_grad for k,p in a.items())
-    def groups(m):
-        opt=build_optimizer(m)
-        set_control_lr(m,opt,None)
-        return [{k:v for k,v in g.items() if k!='params'} for g in opt.param_groups]
-    assert groups(model)==groups(control)
     with torch.no_grad():
         for block in model.transformer.h:
             block.attn.c_proj.weight.normal_(std=.02)

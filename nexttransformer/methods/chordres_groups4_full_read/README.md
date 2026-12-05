@@ -1,7 +1,0 @@
-# Four Chord controllers conditioned on the full position
-
-Split the 1,536-channel position and velocity into four 384-channel groups as in the staggered-retention control. For each token and sublayer, normalize each position group using the original controller's inverse RMS with epsilon 1e-6. Concatenate those four controller inputs. Project the resulting 1,536-vector to four independent sets of six raw control values (three per group at the terminal MLP). Each group retains its own biases and modulation scales and uses its own position and velocity for lookahead, force decomposition, spherical position and tangent velocity updates. The full-width attention/MLP still runs once.
-
-The control projections start at zero. The four effective velocity retentions start at 0.2, 0.4, 0.6 and 0.8 at every nonterminal site. Both velocity gains start at 0.5. Setting all off-diagonal channel blocks to zero recovers the local-controller projection. The dense projection adds 1,257,984 weights. The number of position and velocity state elements remains 2d.
-
-On CUDA the projection reads BF16 states directly, accumulates group RMS statistics in FP32 and uses two BF16 limbs for the FP32 controller weights and their gradient reduction. The local lookahead preserves the parent's BF16 rounding boundary. The no-grad scalar transform uses a dynamic token-row dimension for CORE. The force and velocity write uses the parent kernel.

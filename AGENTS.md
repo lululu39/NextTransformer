@@ -34,17 +34,15 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 - Use [fixed zero initial velocity](configs/residual/chordres_update_soft_force.json)
   by default. Each token starts with v0 = 0 and updates its velocity across
   depth. The [completed 49.152B-token run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/61fdbef5)
-  is the reference for this default. The optional [token lookup](configs/residual/chordres_soft_force_token_velocity.json)
-  uses an independent zero-initialized table in the native token embedding
-  AdamW group. The optional [projected h0](configs/residual/chordres_soft_force_h0_velocity.json)
-  uses a shared zero-initialized native Muon matrix on normalized post-smear h0.
-  Both learned initializers project their output onto the tangent plane at h0.
-  All three use soft force at τ=0.05 and the same six-control update.
+  is the reference for this default. The second supported design uses
+  [four group-local heads](configs/residual/chordres_channel_groups4_beta_ladder.json)
+  and initial retentions of 0.2, 0.4, 0.6 and 0.8. Both use soft force at τ=0.05.
+  Historical variants and their original launchers are available at
+  [the pre-cleanup revision](https://github.com/lululu39/NextTransformer/tree/85e2166721afe4177bda915368d725830c47de18).
 - Use six h-only, token-dependent controls as the default for new Chord runs:
   lookahead μ, parallel and perpendicular position steps, old-velocity
   retention β, and parallel and perpendicular velocity-write gains. The final
-  sublayer only consumes the read and position controls. Use static controls
-  for explicit ablations.
+  sublayer only consumes the read and position controls.
 - Use native zero attention output and MLP down projections, h-only dynamic
   matrices initialized at zero, and three learnable modulation scales per
   consumed site starting at 0.01. Preserve the native attention value

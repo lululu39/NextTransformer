@@ -4,7 +4,7 @@ Compare one position and three tangent velocities with the completed six-control
 
 The protocol retains seed 42, native zero branch initialization, input smear, 12 attention VE sites, 23 blocks of width 1536 with FFN 6144, sequence length 2048, BF16 states, native auxiliary LR, and the original 46,875-update ClimbMix schedule. The bounded research segment covers 2,000 updates. Sample all three pairwise velocity cosines on nonzero incoming states, the average routing weights, native BPB and throughput. The previous lookahead-anchor run was stopped at the owner's request and has a complete recovery checkpoint at 15,500.
 
-[Method and reference](../../nexttransformer/methods/chordres_three_velocity/) · [GPU oracle](../../tests/test_chordres_three_velocity.py) · [Eight-GPU comparison config](../../configs/residual/chordres_three_velocity.json)
+[Method and reference](../../nexttransformer/methods/chordres_three_velocity/) · [GPU oracle](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/tests/test_chordres_three_velocity.py) · [Eight-GPU comparison config](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/configs/residual/chordres_three_velocity.json)
 
 ## Verified training start
 

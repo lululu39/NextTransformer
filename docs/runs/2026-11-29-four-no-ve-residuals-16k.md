@@ -5,8 +5,8 @@ Start four independent seed-42 runs serially after the NeMo implementation selec
 | Order | No-VE configuration | VE-on comparison | FFN width | Parameters |
 |---:|---|---|---:|---:|
 | 1 | [mHC](../../configs/residual/mhc_official_no_ve.json) | [mHC, NeMo AutoModel](../../configs/residual/mhc.json) | 6,016 | 749,569,314 |
-| 2 | [Static Chord from rest](../../configs/residual/chordres_soft_force_static_zero_no_ve.json) | [Six static coefficients](../../configs/residual/chordres_soft_force_static_zero.json) | 6,144 | 751,829,337 |
-| 3 | [Token-dependent Chord from rest](../../configs/residual/chordres_soft_force_zero_no_ve.json) | [Six h-conditioned coefficients](../../configs/residual/chordres_update_soft_force.json) | 6,144 | 752,248,802 |
+| 2 | [Static Chord from rest](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/configs/residual/chordres_soft_force_static_zero_no_ve.json) | [Six static coefficients](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/configs/residual/chordres_soft_force_static_zero.json) | 6,144 | 751,829,337 |
+| 3 | [Token-dependent Chord from rest](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/configs/residual/chordres_soft_force_zero_no_ve.json) | [Six h-conditioned coefficients](../../configs/residual/chordres_update_soft_force.json) | 6,144 | 752,248,802 |
 | 4 | [Block AttnRes](../../configs/residual/attnres_no_ve.json) | [Eight groups, NeMo Triton](../../configs/residual/attnres.json) | 6,144 | 751,901,256 |
 
 Each ablation removes exactly 12 attention value tables and 12 VE gates (603,981,504 parameters). All shared initial weights match the corresponding VE-on parent bitwise. Shared parameters retain their optimizer groups, including the official auxiliary LR. Both Chord configurations inherit tangent projection, update-based soft force (tau 0.05), six coefficients, native zero output projection initialization and fixed zero initial velocity. The static model has 273 control parameters, the dynamic model has 419,738. Fixed zero initial velocity is the fork default.

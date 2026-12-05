@@ -3,8 +3,6 @@ from dataclasses import replace
 
 PARENTS = {
     "residual_standard_no_ve": "residual_standard",
-    "chordres_soft_force_static_zero_no_ve": "chordres_soft_force_static_zero",
-    "chordres_soft_force_zero_no_ve": "chordres_update_soft_force",
 }
 
 

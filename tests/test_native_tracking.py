@@ -74,16 +74,16 @@ def test_offline_sdk_records_native_schema_and_filtered_metrics(tmp_path,arch):
     assert record['metrics_schema']=='native-v3' and record['last_step']==11
 
 def test_chord_validation_separates_method_diagnostics():
-    config = SimpleNamespace(method="chordres_lookahead_anchor")
+    config = SimpleNamespace(method="chord_fixed_recursive")
     observation = dict(event="validation", step=250, val_bpb=.9, bpb=.9,
                        seconds=30., input_tokens=41943040, smoke=False,
-                       anchor_offset_rms_site_00=.1, token_std_mu=.2,
+                       mix_scale_read_mean=.1, token_std_mu=.2,
                        new_diagnostic={"per_layer": [3.]})
     original = deepcopy(observation)
     assert metric_payload(observation, config, "full") == {
         "step": 250, "validation/val_bpb": .9, "validation/bpb": .9,
         "validation/seconds": 30., "validation/input_tokens": 41943040,
-        "validation/smoke": False, "run_specific/anchor_offset_rms_site_00": .1,
+        "validation/smoke": False, "run_specific/mix_scale_read_mean": .1,
         "run_specific/token_std_mu": .2, "run_specific/new_diagnostic/per_layer/1": 3.,
     }
     assert observation == original

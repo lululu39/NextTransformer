@@ -6,4 +6,4 @@ Train for 46,875 updates (49.152B ClimbMix tokens) with the reference's data ord
 
 The handoff runs an eight-rank preflight on the designated GPUs, including full-width cross-group gradient checks, three full-batch updates and a 22-task CORE smoke check (up to 32 examples per task). Production starts from a new model, optimizer and data cursor, using the full native schedule. The first 250-update validation is paired with the local-controller reference.
 
-[Plugin](../../nexttransformer/methods/chordres_groups4_full_read/) · [Matched configuration](../../configs/residual/chordres_groups4_full_read.json)
+[Plugin](../../nexttransformer/methods/chordres_groups4_full_read/) · [Matched configuration](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/configs/residual/chordres_groups4_full_read.json)

@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from nexttransformer.methods.chordres_channel_groups4 import GroupedSite
+from nexttransformer.methods.chordres_channel_groups4_beta_ladder import GroupedSite
 from nexttransformer.methods.chordres_update_soft_force import token_reference_write
-from nexttransformer.methods.chordres_zero import unit_rms
+from nexttransformer.methods.chordres_update_soft_force import unit_rms
 
 
 def test_group_local_update_and_lookahead():
@@ -38,8 +38,8 @@ def test_group_local_update_and_lookahead():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA BF16")
 def test_cuda_per_group_parity():
-    from nexttransformer.methods.chordres_channel_groups4.kernels import GroupedRead
-    from nexttransformer.methods.chordres_honly_mhc_mix.kernels import TokenRead
+    from nexttransformer.methods.chordres_channel_groups4_beta_ladder.kernels import GroupedRead
+    from nexttransformer.methods.chordres_update_soft_force.read_kernels import TokenRead
     from nexttransformer.methods.chordres_update_soft_force.kernels import (
         SoftUpdateWrite,
     )

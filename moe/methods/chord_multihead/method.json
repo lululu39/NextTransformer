@@ -1,0 +1,6 @@
+{
+  "name": "chord_multihead",
+  "title": "Four group-local Chord heads",
+  "options": {},
+  "calibrate": "none"
+}

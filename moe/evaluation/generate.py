@@ -12,6 +12,7 @@ from moe.tokenizer import EOT
 @torch.no_grad()
 def greedy(model, prompts, device, *, max_new_tokens, done=None, batch_size=8, pad=EOT, vocab=100_278):
     """Generated token ids for each prompt; `done(prompt_index, generated_ids) -> bool` may stop a row early."""
+    last_token = getattr(model, "next_token_logits", None)
     outputs = [None] * len(prompts)
     order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
     for start in range(0, len(order), batch_size):
@@ -24,7 +25,9 @@ def greedy(model, prompts, device, *, max_new_tokens, done=None, batch_size=8, p
         generated = [[] for _ in rows]
         active = [True] * len(rows)
         for _ in range(max_new_tokens):
-            nxt = model(ids)[:, -1, :vocab].argmax(-1)   # never pick an embedding padding row
+            logits = last_token(ids) if last_token is not None else model(ids)[:, -1]
+            nxt = logits[:, :vocab].argmax(-1)   # never pick an embedding padding row
+            del logits
             ids = torch.cat((ids, nxt[:, None]), dim=1)
             for r, token in enumerate(nxt.tolist()):
                 if active[r]:

@@ -200,11 +200,16 @@ def main(argv=None):
     p.add_argument("--formal", action="store_true")
     p.add_argument("--resume", type=Path, help="a checkpoint_<step> directory of this run")
     p.add_argument("--smoke-steps", type=int, help="research: stop after this many updates")
+    p.add_argument("--smoke-core-step", type=int, help="research: exercise native CORE after this update, then train again")
     p.add_argument("--max-per-task", type=int, default=-1, help="research: examples per short task")
     p.add_argument("--long-limit", type=int, help="research: examples per long task (and RULER length)")
     p.add_argument("--no-eval", action="store_true", help="research: skip MoE-CORE events")
     args = p.parse_args(argv)
 
+    if args.smoke_core_step is not None and (
+        not args.smoke_steps or not 0 < args.smoke_core_step < args.smoke_steps or args.no_eval or args.debug
+    ):
+        p.error("--smoke-core-step needs a full-size smoke run and a subsequent training update")
     from moe.plugins import config_for
     if args.config:
         config, calibration = load_config(args.config)
@@ -253,6 +258,8 @@ def main(argv=None):
 
     anchor = _anchor_or_none(config) if not args.debug else None
     eval_steps = set() if args.no_eval or args.debug else set(track.core_steps)
+    if args.smoke_core_step is not None:
+        eval_steps.add(args.smoke_core_step)
     val_steps = set(track.validation_steps) | {updates}
     tokens_per_update = rows_per_update * config.sequence_len
     window, timed = [], 0

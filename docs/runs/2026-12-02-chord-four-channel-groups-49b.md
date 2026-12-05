@@ -4,7 +4,7 @@ Compare four independent 384-channel Chord groups against the [single-group refe
 
 The launch gates cover fused outputs and gradients against four independent instances of the native Chord operator, variable-length inference, three full-batch updates and the native CORE evaluator. The formal run starts independently at step zero. Group-wise normalization changes the initial hidden directions relative to the single-group baseline.
 
-[Method](../../nexttransformer/methods/chordres_channel_groups4/) · [Configuration](../../configs/residual/chordres_channel_groups4.json)
+[Method](../../nexttransformer/methods/chordres_channel_groups4/) · [Configuration](https://github.com/lululu39/NextTransformer/blob/85e2166721afe4177bda915368d725830c47de18/configs/residual/chordres_channel_groups4.json)
 
 ## Verified launch
 

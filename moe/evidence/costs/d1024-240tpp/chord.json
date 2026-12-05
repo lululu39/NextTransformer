@@ -1,0 +1,43 @@
+{
+  "formula": "moe-matmul-measured-attention-rule-v1",
+  "method": "chord",
+  "track": "d1024-240tpp",
+  "model_hash": "ebec461308ca2abf68c480c3c465af9fa644c017d242c42fbbca15c09df87ed0",
+  "torch": "2.9.1",
+  "source": {
+    "files": {
+      "moe/model.py": "e5facb8a024ebac4d5b30bd320a0f381c76041589d1fe0e8e284def1ebb575c6",
+      "moe/optim.py": "ffe1e09b6a7f690b7058237e30774d2bcb0ede1c8a788a4deaf64537ce3515e7",
+      "moe/plugins.py": "4c39c26509a07cb866dd797ae483fb7a0554d7b08bb786416e0ae810d68eb2d5",
+      "moe/compute.py": "b5a170481e8b30ed214f7a0ef95f9cbd543b2596c9feb5fa60239cc04fbeaf57",
+      "moe/spec.py": "918161de04dd30cd62354ebdee12cabf2d54146075a8156e2873dd3c2c5f0f6c",
+      "moe/methods/chord/__init__.py": "12205bd9f005256b424b3e764d8f60663455387b033d0fcfb0ba590248d6ce16",
+      "nexttransformer/models/backbone.py": "8cdedc2e418b9d4dc45884e07f59904fcdec066bb3d76664b2adf2d415f704e3",
+      "nexttransformer/methods/chordres_channel_groups4_beta_ladder/__init__.py": "07afb27505142c335c7824e798b26b40dda74d8d95f7b4aa54103893b82e57e7",
+      "nexttransformer/methods/chordres_channel_groups4_beta_ladder/kernels.py": "c94567d1cad7ca6df3f55c3b89d03f62aa71a76f01fca359fffdcaf6e5ba1d37",
+      "nexttransformer/methods/chordres_update_soft_force/__init__.py": "bdcfe6a6229972061eb51a9396b4600310757ddbb4cbaca4c7108fcbce6dce3d",
+      "nexttransformer/methods/chordres_update_soft_force/kernels.py": "0842484733fad8bd6050ff3781384e0fa70a0bf4b99527366b8fc09513332f70",
+      "nexttransformer/methods/chordres_update_soft_force/read_kernels.py": "f249ce6927685ba38fbb77f6bc5904dfd79f887542ef1987481a7c5041feda3f",
+      "moe/methods/chord/loss.py": "5136fe6e599f6cd3aa25f8cc0e908fc10bdfd7994d7ab8cbbab6c45a4a55dd6d"
+    },
+    "sha256": "8f75acc878b7f16b3e735bc02b70c42e6662ea27c4a06b6a7f5968fce8d96ba2"
+  },
+  "flops_per_token": 1695350784.0,
+  "matmul_per_token": 1468815360.0,
+  "attention_per_token": 226535424.0,
+  "per_block": null,
+  "training_flops": 5.775138566377675e+19,
+  "parameters": {
+    "total": 4707566786,
+    "active": 347587778,
+    "embedding": 102760448,
+    "head": 102760448,
+    "active_non_embedding": 142066882,
+    "total_non_embedding": 4502045890
+  },
+  "anchor_flops_per_token": 1694558208.0,
+  "relative_gap": 0.0004677183682793018,
+  "admitted": true,
+  "knob": "none",
+  "created": "2026-12-05"
+}

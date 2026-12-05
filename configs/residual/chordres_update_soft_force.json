@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "9b92f6fc09c444f76c704c0c7c0427ca5a67c8c8804ed79e3d3dfc24cc2b1175",
+    "method_source_hash": "200c027f0eec8b62fa78ea2f96d7af8f1536cdcbdf72aee27090cec91d675b97",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4687046662.069858,
     "relative_error": 0.0031350787329553764,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/chordres-update-soft-force-v1/chordres_update_soft_force.json"
+    "cost_record": "../../evidence/costs/chord-ports-20261205/chordres_update_soft_force.json"
   }
 }

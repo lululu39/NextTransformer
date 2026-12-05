@@ -1,9 +1,9 @@
 """Chord research launcher using native zero branch outputs and native auxiliary AdamW."""
-from launch import train_chord_control_lr
+from launch.chord_token_metrics import wrap_validation
 
 
 def install(trainer):
-    train_chord_control_lr.install(trainer, native_control_lr=True, matched_normal=False)
+    trainer.evaluate_bpb = wrap_validation(trainer.evaluate_bpb)
 
 
 if __name__ == "__main__":
