@@ -7,7 +7,7 @@ from triton.language.extra.cuda import libdevice
 
 from nexttransformer.methods.chordres_update_soft_force import GATE_EPS
 from nexttransformer.methods.chordres_update_soft_force.read_kernels import (
-    _project, _scale_group, _finish_parameters, _finish_scales, _positive,
+    READ_TILES, _project, _scale_group, _finish_parameters, _finish_scales, _positive,
 )
 
 
@@ -255,9 +255,10 @@ class GroupedRead(torch.autograd.Function):
         h, v = h.contiguous(), v.contiguous()
         groups, count, d = weight.shape
         rows = h.numel() // (groups * d)
+        tile, warps = READ_TILES.get(d, (4, 4))
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], 6))
-        _group_read_forward[(triton.cdiv(rows, 4), groups)](
+        _group_read_forward[(triton.cdiv(rows, tile), groups)](
             h,
             v,
             weight,
@@ -269,9 +270,10 @@ class GroupedRead(torch.autograd.Function):
             groups,
             d,
             count,
-            4,
+            tile,
             triton.next_power_of_2(d),
             GATE_EPS,
+            num_warps=warps,
         )
         ctx.save_for_backward(h, v, weight, c, scales)
         return q, c
@@ -281,9 +283,10 @@ class GroupedRead(torch.autograd.Function):
         h, v, weight, c, scales = ctx.saved_tensors
         groups, count, d = weight.shape
         rows = h.numel() // (groups * d)
+        tile, warps = READ_TILES.get(d, (4, 4))
         dh, dv = torch.empty_like(h), torch.empty_like(v)
         dz = weight.new_empty((rows, groups, count + 1))
-        _group_read_backward[(triton.cdiv(rows, 4), groups)](
+        _group_read_backward[(triton.cdiv(rows, tile), groups)](
             h,
             v,
             weight,
@@ -298,9 +301,10 @@ class GroupedRead(torch.autograd.Function):
             groups,
             d,
             count,
-            4,
+            tile,
             triton.next_power_of_2(d),
             GATE_EPS,
+            num_warps=warps,
         )
         chunk, cols = 256, 64
         splits, tiles = triton.cdiv(rows, chunk), triton.cdiv(d, cols)

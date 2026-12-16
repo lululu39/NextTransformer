@@ -37,7 +37,8 @@ def test_group_local_update_and_lookahead():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA BF16")
-def test_cuda_per_group_parity():
+@pytest.mark.parametrize("groups,width", [(4, 384), (4, 256), (1, 1024)])
+def test_cuda_per_group_parity(groups, width):
     from nexttransformer.methods.chordres_channel_groups4_beta_ladder.kernels import GroupedRead
     from nexttransformer.methods.chordres_update_soft_force.read_kernels import TokenRead
     from nexttransformer.methods.chordres_update_soft_force.kernels import (
@@ -50,9 +51,9 @@ def test_cuda_per_group_parity():
     def draw(*shape):
         return torch.randn(shape, device=dev, generator=rng)
 
-    def four_parents(h, v, f, w, b, s):
+    def independent_heads(h, v, f, w, b, s):
         values = []
-        for i in range(4):
+        for i in range(groups):
             hi, vi, fi = [a[..., i, :].contiguous() for a in (h, v, f)]
             q, c = TokenRead.apply(
                 hi,
@@ -74,7 +75,7 @@ def test_cuda_per_group_parity():
         return q, c, n, nv
 
     for k in (3, 6):
-        h = unit_rms(draw(2, 137, 4, 384)).bfloat16()
+        h = unit_rms(draw(2, 137, groups, width)).bfloat16()
         v = draw(*h.shape).bfloat16()
         v[:, 0] = 0
         f = draw(*h.shape).bfloat16()
@@ -83,13 +84,13 @@ def test_cuda_per_group_parity():
             h,
             v,
             f,
-            draw(4, k, 384) * 0.02,
-            draw(4, k) * 0.3,
-            draw(4, 2 if k == 3 else 3) * 0.15,
+            draw(groups, k, width) * 0.02,
+            draw(groups, k) * 0.3,
+            draw(groups, 2 if k == 3 else 3) * 0.15,
         )
         a = tuple(x.detach().requires_grad_() for x in args)
         b = tuple(x.detach().requires_grad_() for x in args)
-        got, expected = fused(*a), four_parents(*b)
+        got, expected = fused(*a), independent_heads(*b)
         for x, y in zip(got, expected, strict=True):
             torch.testing.assert_close(x, y, rtol=0, atol=0)
         upstream = tuple(draw(*x.shape).to(x.dtype) for x in got)
@@ -103,7 +104,7 @@ def test_cuda_per_group_parity():
             for j, t in enumerate(
                 (1, 2, 41, 63, 64, 65, 88, 91, 93, 109, 112, 116, 127, 128, 2048)
             ):
-                hh = draw(1 + j % 4, t, 4, 384).bfloat16()
+                hh = draw(1 + j % 4, t, groups, width).bfloat16()
                 vv = draw(*hh.shape).bfloat16()
                 q, c = GroupedRead.apply(hh, vv, w, bias, scales)
                 assert torch.isfinite(q).all() and torch.isfinite(c).all()

@@ -5,6 +5,8 @@ import triton.language as tl
 
 from . import FORCE_TAU
 
+WRITE_WARPS = {256: 1, 384: 1, 1024: 2, 1536: 2}
+
 
 @triton.jit
 def _soft_update_write(
@@ -131,6 +133,7 @@ class SoftUpdateWrite(torch.autograd.Function):
             triton.next_power_of_2(width),
             False,
             FORCE_TAU**2,
+            num_warps=WRITE_WARPS.get(width, 4),
         )
         ctx.save_for_backward(h, v, force, controls)
         return nh, nv
@@ -160,5 +163,6 @@ class SoftUpdateWrite(torch.autograd.Function):
             triton.next_power_of_2(width),
             True,
             FORCE_TAU**2,
+            num_warps=WRITE_WARPS.get(width, 4),
         )
         return dh, dv, df, dc

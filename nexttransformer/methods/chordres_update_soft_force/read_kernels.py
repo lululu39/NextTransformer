@@ -6,6 +6,10 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 from . import GATE_EPS
 
+# H100 launch sizes by head width (rows, warps). Share the reduction order
+# between a grouped read and the equivalent independent per-head reads.
+READ_TILES = {256: (4, 2), 384: (1, 1), 1024: (2, 1), 1536: (1, 1)}
+
 
 @triton.jit
 def _positive(x):
@@ -252,7 +256,8 @@ class TokenRead(torch.autograd.Function):
         rows = h.numel() // dim
         query = torch.empty_like(h)
         controls = weight.new_empty((*h.shape[:-1], 6))
-        _token_read_forward[(triton.cdiv(rows, 4),)](
+        tile, warps = READ_TILES.get(dim, (4, 4))
+        _token_read_forward[(triton.cdiv(rows, tile),)](
             h,
             v,
             weight,
@@ -266,9 +271,10 @@ class TokenRead(torch.autograd.Function):
             rows,
             dim,
             count,
-            4,
+            tile,
             triton.next_power_of_2(dim),
             GATE_EPS,
+            num_warps=warps,
         )
         ctx.save_for_backward(h, v, weight, controls, scales)
         return query, controls
@@ -282,7 +288,8 @@ class TokenRead(torch.autograd.Function):
         rows = h.numel() // dim
         dh, dv = torch.empty_like(h), torch.empty_like(v)
         dz = weight.new_empty((rows, count + 1))
-        tile = min(4, max(1, 4096 // triton.next_power_of_2(dim)))
+        tile, warps = READ_TILES.get(dim, (4, 4))
+        tile = min(tile, max(1, 4096 // triton.next_power_of_2(dim)))
         _token_read_backward[(triton.cdiv(rows, tile),)](
             h,
             v,
@@ -300,6 +307,7 @@ class TokenRead(torch.autograd.Function):
             tile,
             triton.next_power_of_2(dim),
             GATE_EPS,
+            num_warps=warps,
         )
         dw = torch.empty_like(weight)
         dm = weight.new_empty(1)
