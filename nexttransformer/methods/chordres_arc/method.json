@@ -1,0 +1,12 @@
+{
+  "name": "chordres_arc",
+  "family": "residual",
+  "title": "Arc with tangent steps and Chord velocity memory",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
