@@ -1,0 +1,12 @@
+{
+  "name": "chordres_position_only",
+  "family": "residual",
+  "title": "Spherical Chord with one position step and no velocity",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
