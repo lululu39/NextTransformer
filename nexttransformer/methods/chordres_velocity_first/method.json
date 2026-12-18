@@ -1,0 +1,12 @@
+{
+  "name": "chordres_velocity_first",
+  "family": "residual",
+  "title": "Velocity-first spherical Chord",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
