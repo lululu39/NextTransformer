@@ -21,3 +21,7 @@ The model uses the fixed 23-layer shell, width 1536, FFN 6144, native VE, smear,
 ## Verification
 
 [GPU checks](../../tests/test_chordres_flat_no_velocity.py) on every rank matched the read, step and output of Flat with zero incoming velocity bitwise for synthetic ordinary and terminal sites. The derivative checks cover zero, tiny and typical branch outputs. The eight-way FSDP synthetic forward and backward with 256 tokens per rank had finite gradients for all 304 trainable tensors. The queue gates the fresh training run on its own three-step native smoke test.
+
+## Result
+
+At 2,000 updates, [Flat without velocity](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/b2b7fbf8) reached 0.816728 periodic validation BPB. [Chord-flat](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e3cd477b) reached 0.810270 at the same step, a reduction of 0.006458 with velocity and its associated read and write controls. This comparison covers one seed and the first 2.097B tokens.
