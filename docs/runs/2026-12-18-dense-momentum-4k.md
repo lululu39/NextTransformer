@@ -29,3 +29,14 @@ This ports the residual mechanism to the shared NextTransformer shell. Both meth
 Start each method from seed 42 on ClimbMix, with 23 layers, width 1536, FFN 6144, BF16, eight H100s, 2,048 context, eight rows per GPU and eight accumulation steps. Keep the native 40-step warmup and 46,875-step schedule. Stop at the segment boundary after 4,000 updates (4,194,304,000 tokens), including the 250-step validation cadence and a resumable eight-rank checkpoint. The pinned dependencies are in [uv.lock](../../uv.lock).
 
 The fixed-shape ledger and method fingerprints passed. GPU checks covered outputs and vector-Jacobian products against the direct unsplit equations and the upstream TMM block with identical test branches. Both full models passed a separate eight-rank FSDP forward/backward on synthetic sequences. Production uses the native distributed trainer.
+
+## Launch record
+
+Both methods passed three full-batch updates on real ClimbMix data using the frozen training revision `9c0f64dfe566a4ef3d751d7afcab37ab9a322ffb`. All eight ranks verified identical initialization of 169 shared tensors relative to the reference Chord. Each smoke test produced a checkpoint with a model and eight rank files.
+
+| Method | First CE | Third CE | Peak allocated GiB |
+| --- | ---: | ---: | ---: |
+| B | 10.39769 | 10.24083 | 49.04 |
+| TMMFormer | 10.39817 | 9.86441 | 51.47 |
+
+The [B run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e98f14c0) started from scratch with no admission findings. The queued successor is `dense-TMMFormer-4k-seed42` in the same project. Neither run inherits the smoke optimizer or data cursor.
