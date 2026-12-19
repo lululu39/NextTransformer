@@ -31,3 +31,5 @@ The [fixed-shape check](../../evidence/costs/rotational-memory/rotational_memory
 A separate real-data smoke check ran three updates with tracking disabled. Loss fell from 10.397694 to 10.240797. Updates 2 and 3 averaged 549K tokens/s across eight GPUs, compared with 563K in the corresponding EndpointRes smoke check. Peak allocated memory was 48.93 GiB. This short measurement covers startup.
 
 The tracked run starts fresh with seed 42, BF16 and eight H100s. Each rank accumulates eight microbatches of eight 2,048-token sequences. The native 46,875-step Muon + AdamW schedule retains 40 warmup steps. Validation runs every 250 updates. The run keeps two rolling checkpoints every 500 updates and stops after the 8,000-step validation, full CORE-22 and resumable checkpoint at 8,388,608,000 tokens.
+
+The user stopped this run on 19 December 2026 at 19:00 Beijing time to start [Joint Rotation](2026-12-19-dense-joint-rotation.md). The last logged training update was 1,190. Step 1,000 validation BPB was 0.858081. The run ended before its first full CORE evaluation.
