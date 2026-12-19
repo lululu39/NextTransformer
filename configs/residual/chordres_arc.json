@@ -87,11 +87,11 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "08c75f1aca444e8ec6bec7188ed9397b3320fa560efb0deb70665bb2fd41644f",
+    "method_source_hash": "e58b66ac22bd5cf6f6a040ced91051a19c601c23b6a5bc897ee3adc3ab2ad1d6",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
-    "flops_per_token": 4687781947.069858,
-    "relative_error": 0.0032924465232815336,
+    "flops_per_token": 4688197350.069858,
+    "relative_error": 0.003381352256711434,
     "cumulative_run_audit": "not_run",
     "cost_record": "../../evidence/costs/chord-arc/chordres_arc.json"
   }

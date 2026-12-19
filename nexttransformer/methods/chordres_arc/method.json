@@ -1,7 +1,7 @@
 {
   "name": "chordres_arc",
   "family": "residual",
-  "title": "Arc with tangent steps and Chord velocity memory",
+  "title": "Arc with geodesic displacement and parallel transport",
   "options": {},
   "shell": {
     "layers": 23,

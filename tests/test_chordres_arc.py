@@ -1,4 +1,4 @@
-"""Arc oracle in FP64, including the original chord-displacement velocity memory."""
+"""Check the fused start-frame write against an endpoint-frame FP64 oracle."""
 import math
 
 import pytest
@@ -12,6 +12,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires 
 
 
 def definition(h, v, z, controls):
+    """Transport the old velocity and the arc separately, then split at the endpoint."""
     def rms(x):
         return x.square().mean(-1, True).sqrt()
 
@@ -24,10 +25,14 @@ def definition(h, v, z, controls):
     update = ap * (f - p) + al * p
     tangent = update - parallel(update, h)
     theta = tangent.square().mean(-1, True).clamp_min(1e-30).sqrt()
-    nxt = theta.cos() * (h / rms(h)) + torch.sinc(theta / math.pi) * tangent
-    u = v - parallel(v, nxt)
-    d = nxt - h
-    d = d - parallel(d, nxt)
+    base = h / rms(h)
+    nxt = theta.cos() * base + torch.sinc(theta / math.pi) * tangent
+    # The half-angle form is regular even for zero steps and antipodal endpoints.
+    w = v - parallel(v, h)
+    cross = (w * tangent).mean(-1, True)
+    u = w - cross * (torch.sinc(theta / math.pi) * base
+                     + .5 * torch.sinc(theta / (2 * math.pi)).square() * tangent)
+    d = theta.cos() * tangent - (theta * theta.sin()) * base
     along = parallel(d, u)
     return nxt, beta * u + gp * along + gt * (d - along)
 
@@ -38,17 +43,32 @@ def test_known_rotations():
     h = torch.ones(len(angles), 1536, device="cuda", dtype=torch.bfloat16)
     e = h.clone()
     e[:, ::2] = -1
+    normal = h.clone()
+    normal[:, :768] = -1
     p = torch.full((len(angles), 6), .5, device="cuda")
     p[:, 1:3] = a * math.sqrt(1 + FORCE_TAU**2)
-    # The position rotates by a, while the projected chord has signed length sin(a).
     expected = a.cos() * h + a.sin() * e
-    velocity = .5 * a.sin() * (a.cos() * e - a.sin() * h)
+    direction = a.cos() * e - a.sin() * h
     for fn in (reference_write, ArcWrite.apply):
-        x, v = fn(h, torch.zeros_like(h), e, p)
-        torch.testing.assert_close(x.float(), expected, rtol=.004, atol=2e-6)
-        torch.testing.assert_close(v.float(), velocity, rtol=.004, atol=2e-6)
+        for prior, carried in ((torch.zeros_like(h), 0.), (e + normal, direction + normal)):
+            x, v = fn(h, prior, e, p)
+            # At a full turn the position returns, but the write still has length 2π.
+            velocity = .5 * (a * direction + carried)
+            torch.testing.assert_close(x.float(), expected, rtol=.004, atol=2e-6)
+            torch.testing.assert_close(v.float(), velocity, rtol=.004, atol=4e-6)
         radial, _ = fn(h, torch.zeros_like(h), h, p)
         assert torch.equal(radial, h)
+
+        # Pure parallel transport preserves the norm and turns only the component
+        # in the rotation plane. Velocity gains have no effect on the position.
+        keep = p.clone()
+        keep[:, 3] = 1.
+        keep[:, 4:] = 0.
+        y, transported = fn(h, e + normal, e, keep)
+        assert torch.equal(y, x)
+        torch.testing.assert_close(transported.float(), direction + normal, rtol=.004, atol=3e-6)
+        assert (transported.float() * y.float()).mean(-1).abs().max() < .004
+        assert (transported.float().square().mean(-1) - 2.).abs().max() < .012
 
 
 @pytest.mark.parametrize("scale", [0., 1e-6, .05, 1., 5.])
@@ -64,6 +84,10 @@ def test_arc_forward_and_vjp(scale):
     if scale == 0:
         c[..., 1:3] = .05
         c[..., 3:] = .5
+    else:
+        # Nonzero velocity at rest, and a nonzero first step out of rest.
+        z[:, :8] = 0
+        v[:, 8:16] = 0
     inputs = [t.requires_grad_() for t in (h, v, z, c)]
     exact = [t.detach().double().requires_grad_() for t in inputs]
     oracle = definition(*exact)

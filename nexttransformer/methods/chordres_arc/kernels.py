@@ -40,50 +40,60 @@ def _arc_write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
     # Correct BF16 radius drift once, then rotate in the plane of base and tangent.
     hi = tl.rsqrt(tl.maximum(tl.sum(h * h, 0) / D, 1e-12))
     base = hi * h
-    radial = tl.sum(update * base, 0) / D
+    ur, vr = tl.reduce((update * base, v * base), 0, _pair)
+    radial = ur / D
+    drift = vr / D
     tangent = update - radial * base
-    x = tl.sum(tangent * tangent, 0) / D
-    angle = tl.sqrt(tl.maximum(x, 1.e-2))
-    cos = tl.where(x < 1.e-2, 1. + x * (-.5 + x * (1./24. - x/720.)), tl.cos(angle))
-    sinc = tl.where(x < 1.e-2, 1. + x * (-1./6. + x * (1./120. - x/5040.)), tl.sin(angle) / angle)
-    nxt = cos * base + sinc * tangent
-
-    # Projected chord, expanded to vanish exactly when tangent = 0.
-    d = (sinc / hi) * (cos * tangent - (x * sinc) * base)
-    vr = tl.sum(v * nxt, 0) / D
-    u = v - vr * nxt
-    u2 = tl.sum(u * u, 0) / D
-    ud = tl.maximum(u2, 1e-12)
-    parallel = (tl.sum(u * d, 0) / D) / ud
+    w = v - drift * base
+    tt, wt = tl.reduce((tangent * tangent, w * tangent), 0, _pair)
+    x = tt / D
+    cross = wt / D
+    w2 = tl.sum(w * w, 0) / D
+    wd = tl.maximum(w2, 1e-12)
+    parallel = cross / wd
     retention = beta + diff * parallel
+
+    safe = tl.maximum(x, 1.e-2)
+    angle = tl.sqrt(safe)
+    small = x < 1.e-2
+    cos = tl.where(small, 1. + x * (-.5 + x * (1./24. - x/720.)), tl.cos(angle))
+    sinc = tl.where(small, 1. + x * (-1./6. + x * (1./120. - x/5040.)), tl.sin(angle) / angle)
+    cosc = tl.where(small, -.5 + x * (1./24. + x * (-1./720. + x/40320.)), (cos - 1.) / safe)
+
+    # m = retention*w + gt*tangent. Contract m with the step using known
+    # moments, so parallel transport needs no extra reduction or vector IO.
+    mt = retention * cross + gt * x
+    bt = gt + cosc * mt
+    bn = -sinc * mt
     if not BWD:
-        tl.store(NH + idx, nxt, mask)
-        tl.store(NV + idx, retention * u + gt * d, mask)
+        tl.store(NH + idx, cos * base + sinc * tangent, mask)
+        tl.store(NV + idx, retention * w + bt * tangent + bn * base, mask)
     else:
         gh = tl.load(GH + idx, mask, 0.).to(tl.float32)
         gv = tl.load(GV + idx, mask, 0.).to(tl.float32)
-        gu, gd = tl.reduce((gv * u, gv * d), 0, _pair)
-        gr = tl.sum(gv * nxt, 0) / D
-        # u = P_nxt(v), d = -P_nxt(h). Combine their VJPs in the basis
-        # (gv, v, h), dropping only the component normal to the Exp output.
-        coeff = diff * (gu / D) / ud
-        corr = tl.where(u2 >= 1.e-12, -2. * parallel * coeff, 0.)
-        hr = cos / hi
-        kv = hr * coeff - vr * corr - retention * gr
-        kh = vr * coeff + gt * gr
-        gn = gh + (hr * gt - vr * retention) * gv + kv * v + kh * h
+        hb, ht = tl.reduce((gh * base, gh * tangent), 0, _pair)
+        vb, vt = tl.reduce((gv * base, gv * tangent), 0, _pair)
+        vw = tl.sum(gv * w, 0)
+        # Adjoint of transport, the split and the three scalar moments.
+        gmt = cosc * vt - sinc * vb
+        gr = vw + cross * gmt
+        ggt = vt + x * gmt
+        ratio = diff * gr / wd
+        gcross = (retention * gmt + ratio) / D
+        gw2 = tl.where(w2 >= 1.e-12, -2. * parallel * ratio / D, 0.)
+        # Twice the derivatives of sinc and cosc with respect to x.
+        ds = tl.where(small, -1./3. + x * (1./30. - x/840.), (cos - sinc) / safe)
+        dk = tl.where(small, 1./12. + x * (-1./180. + x/6720.), (-sinc - 2. * cosc) / safe)
+        gx = (-sinc * hb + ds * (ht - mt * vb) + dk * mt * vt + 2. * gt * gmt) / D
 
-        # 2 d sinc(sqrt(x))/dx. Use only two scalar reductions for the Exp VJP.
-        ds = tl.where(x < 1.e-2, -1./3. + x * (1./30. - x/840.),
-                      (cos - sinc) / tl.maximum(x, 1.e-2))
-        normal, tangential = tl.reduce((gn * base, gn * tangent), 0, _pair)
-        a, b = normal / D, tangential / D
-        gtan = gn - a * base
-        gupdate = sinc * gtan + (ds * b - sinc * a) * tangent
-        # Pull the tangent projection and unit-RMS base back to the stored h.
-        dh = hi * (cos * gtan - radial * gupdate - (sinc * a) * tangent)
-        dh += kh * nxt - gt * gv - coeff * v
-        direct = retention * gv + corr * v - coeff * h + kv * nxt
+        # Pull both tangent projections back through the same unit base.
+        # w and tangent are orthogonal to base, so reuse hb and vb here.
+        ghp = gh - (hb / D) * base
+        gvp = gv - (vb / D) * base
+        gupdate = sinc * ghp + bt * gvp + gx * tangent + gcross * w
+        direct = retention * gvp + gcross * tangent + gw2 * w
+        dh = hi * (cos * ghp + bn * gvp - radial * gupdate - drift * direct
+                   - ((sinc * hb + bt * vb) / D) * tangent - (retention * vb / D) * w)
 
         step_v, step_f = tl.reduce((gupdate * v, gupdate * f), 0, _pair)
         dot = gain * (step_v / D) / den
@@ -98,9 +108,9 @@ def _arc_write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
         tl.store(DC + c, 0.)
         tl.store(DC + c + 1, step_f - along * step_v)
         tl.store(DC + c + 2, along * step_v)
-        tl.store(DC + c + 3, gu)
-        tl.store(DC + c + 4, parallel * gu)
-        tl.store(DC + c + 5, gd - parallel * gu)
+        tl.store(DC + c + 3, gr)
+        tl.store(DC + c + 4, parallel * gr)
+        tl.store(DC + c + 5, ggt - parallel * gr)
 
 
 class ArcWrite(torch.autograd.Function):

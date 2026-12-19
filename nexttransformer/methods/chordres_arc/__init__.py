@@ -1,4 +1,4 @@
-"""Arc changes only the position write of the six-control soft-force Chord."""
+"""Exponential position steps with parallel transport of the updated tangent velocity."""
 import torch
 
 from nexttransformer.methods.chordres_update_soft_force import (
@@ -6,34 +6,40 @@ from nexttransformer.methods.chordres_update_soft_force import (
 )
 
 
-def rotate(h, update):
-    """Exponential map in unit-RMS coordinates, with a smooth limit at zero."""
-    radius = h.square().mean(-1, keepdim=True).clamp_min(1e-12).sqrt()
-    base = h / radius
-    tangent = update - (update * base).mean(-1, keepdim=True) * base
-    x = tangent.square().mean(-1, keepdim=True)
-    # The inactive branch must also have finite derivatives at the zero-init point.
+def rotation_coefficients(x):
+    """cos, sinc and (cos - 1) / x at angle sqrt(x), including the zero-step VJP."""
+    small = x < 1e-2
     angle = x.clamp_min(1e-2).sqrt()
-    cos = torch.where(x < 1e-2, 1 + x * (-.5 + x * (1/24 - x/720)), angle.cos())
-    sinc = torch.where(x < 1e-2, 1 + x * (-1/6 + x * (1/120 - x/5040)), angle.sin() / angle)
-    nxt = cos * base + sinc * tangent
-    # P_nxt(nxt - h) = radius * (cos * nxt - base). This form avoids
-    # subtracting nearly equal FP32 numbers when the step is tiny.
-    chord = radius * sinc * (cos * tangent - (x * sinc) * base)
-    return nxt, chord
+    cos = torch.where(small, 1 + x * (-.5 + x * (1/24 - x/720)), angle.cos())
+    sinc = torch.where(small, 1 + x * (-1/6 + x * (1/120 - x/5040)), angle.sin() / angle)
+    cosc = torch.where(small, -.5 + x * (1/24 + x * (-1/720 + x/40320)),
+                       (cos - 1) / x.clamp_min(1e-2))
+    return cos, sinc, cosc
 
 
 def reference_write(h, v, force, controls):
+    def dot(a, b):
+        return (a * b).mean(-1, keepdim=True)
+
     dtype = h.dtype
     h, v, force = (t.to(controls.dtype) for t in (h, v, force))
     _, perp, par, beta, gp, gt = controls.unsqueeze(-1).unbind(-2)
-    f = force * (force.square().mean(-1, keepdim=True) + FORCE_TAU**2).rsqrt()
-    along = (f * v).mean(-1, keepdim=True) / v.square().mean(-1, keepdim=True).clamp_min(1e-12)
-    nxt, d = rotate(h, perp * f + ((par - perp) * along) * v)
+    f = force * (dot(force, force) + FORCE_TAU**2).rsqrt()
+    along = dot(f, v) / dot(v, v).clamp_min(1e-12)
+    update = perp * f + ((par - perp) * along) * v
 
-    u = v - (v * nxt).mean(-1, keepdim=True) * nxt
-    parallel = (u * d).mean(-1, keepdim=True) / u.square().mean(-1, keepdim=True).clamp_min(1e-12)
-    velocity = (beta + (gp - gt) * parallel) * u + gt * d
+    # Keep the original position step. Correct storage drift in the source frame.
+    base = h * dot(h, h).clamp_min(1e-12).rsqrt()
+    tangent = update - dot(update, base) * base
+    w = v - dot(v, base) * base
+    cos, sinc, cosc = rotation_coefficients(dot(tangent, tangent))
+    nxt = cos * base + sinc * tangent
+
+    # Split the arc displacement at the start, then rotate the memory with the
+    # same plane rotation. No division by the step length or endpoint bisector.
+    parallel = dot(tangent, w) / dot(w, w).clamp_min(1e-12)
+    memory = (beta + (gp - gt) * parallel) * w + gt * tangent
+    velocity = memory + dot(memory, tangent) * (cosc * tangent - sinc * base)
     return nxt.to(dtype), velocity.to(dtype)
 
 
