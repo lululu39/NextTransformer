@@ -1,6 +1,6 @@
 # Arc with parallel transport and arc displacement
 
-Arc remains paused. The [first proposal](2026-12-18-dense-arc-2k.md) stopped before training. The revision retains the position update and replaces the projected chord in velocity memory with the full tangent step, transported along the same geodesic. The comparison with Chord now changes the position rule, the displacement and how previous velocity moves between tangent planes.
+Arc is queued after the 24,000-step Chord-flat checkpoint. The [first proposal](2026-12-18-dense-arc-2k.md) stopped before training. The revision retains the position update and replaces the projected chord in velocity memory with the full tangent step, transported along the same geodesic. The comparison with Chord now changes the position rule, the displacement and how previous velocity moves between tangent planes.
 
 ## Recurrence
 
@@ -35,3 +35,9 @@ The [calibration](../../evidence/costs/chord-arc/chordres_arc.json) reports 4.68
 The table reports the median across ranks of per-rank medians from 41 interleaved CUDA graph replays per configuration. Two warps per row were fastest for both directions among 1, 2 and 4. The devices were shared with the active Chord-flat training run. These measurements exclude the backbone, read, optimizer and data pipeline.
 
 Across the eight ranks, BF16 outputs and gradients with FP64 reference norm above 0.001 had minimum cosine similarities of 0.99999860 and 0.99999858 respectively. Maximum relative L2 errors were 0.167% and 0.169%. The real CORE scorer exercised all 22 tasks with up to 32 examples per task, 463 distinct input shapes and a maximum sequence length of 2,048. Returning to training mode and running the FSDP forward and backward again produced finite gradients. This was a functional test with initialized weights. The first two test harnesses hit a sample cap too low for 10-shot tasks and an allocator cap too low for the language identification readout. The successful check used the standard 32-example smoke cap and a test-only allocator limit of 15% per device.
+
+## Queued handoff
+
+The owner requested a pause of [Chord-flat](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e3cd477b) after the 24K validation, full CORE-22 and native checkpoint. Verify the model and all eight optimizer, RNG and data shards before removing earlier checkpoints of this run. Preserve the current W&B history and the original 46,875-step schedule for a future continuation from step 24,001.
+
+The queued [Arc revision](https://github.com/lululu39/NextTransformer/commit/b325fef0695601d8b4064706abdba258fa104e08) first runs a three-update smoke test, then starts the independent 2,000-step screen from seed 42. The data order, batch, optimizer, 40-step warmup and original schedule match the [Dense controls](2026-12-18-dense-position-and-flat.md). The 2K stop includes validation and a resumable checkpoint.
