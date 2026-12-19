@@ -43,14 +43,18 @@ class PositionSite(nn.Module):
         return norm(h), F.softplus(gate(h, weight, self.steps))
 
 
-def position_write(h, v, force, controls):
+def position_write(h, v, force, controls, normalize_position=True):
     f = soft_force(force.to(controls.dtype))
-    return unit_rms(h.to(controls.dtype) + controls * f).to(h.dtype), None
+    nxt = h.to(controls.dtype) + controls * f
+    if normalize_position:
+        nxt = unit_rms(nxt)
+    return nxt.to(h.dtype), None
 
 
 class PositionOnlyChord(SoftUpdateChord):
     site_class = PositionSite
     has_velocity = False
+    normalize_position = True
     reference_write = staticmethod(position_write)
 
     def _ordinary_hidden(self, idx):
@@ -69,9 +73,9 @@ class PositionOnlyChord(SoftUpdateChord):
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=idx.size(1), ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, v = write(h, v, force, controls)
+            h, v = write(h, v, force, controls, self.normalize_position)
             q, controls = self.residual_maps[2 * i + 1](h, v)
-            h, v = write(h, v, layer.mlp(q), controls)
+            h, v = write(h, v, layer.mlp(q), controls, self.normalize_position)
         return h, None
 
 

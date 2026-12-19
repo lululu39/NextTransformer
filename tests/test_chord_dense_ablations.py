@@ -3,14 +3,14 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from nexttransformer.methods.chordres_flat import FlatSite
+from nexttransformer.methods.chordres_flat import FlatSite, flat_write
 from nexttransformer.methods.chordres_position_only import PositionSite
 from nexttransformer.methods.chordres_position_only.kernels import Write
 from nexttransformer.methods.chordres_unsplit import UnsplitSite
 from nexttransformer.methods.chordres_update_soft_force import unit_rms, write
 
 
-def _definition(site, h, v, force):
+def _definition(site, h, v, force, normalize_position=False):
     # Independent expression using the original (unpacked) control parameters.
     x = h.float()
     a = F.linear(F.rms_norm(x, (x.shape[-1],), eps=1e-6), site.token_weight)
@@ -30,7 +30,7 @@ def _definition(site, h, v, force):
 
     df = parallel(f)
     move = steps[..., :1] * (f - df) + steps[..., 1:] * df
-    nxt = x + move
+    nxt = unit_rms(x + move) if normalize_position else x + move
     if site.beta is None:
         return q, torch.cat((mu, steps), -1), nxt.to(h.dtype)
     beta = (site.beta + site.mix_scales[2] * a[..., 3:4]).sigmoid()
@@ -41,8 +41,12 @@ def _definition(site, h, v, force):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires BF16 Triton kernels")
-@pytest.mark.parametrize("kind, terminal", [(PositionSite, False), (FlatSite, False), (FlatSite, True)])
-def test_forward_and_backward(kind, terminal):
+@pytest.mark.parametrize("kind, terminal, normalize_position", [
+    (PositionSite, False, True),
+    (FlatSite, False, False), (FlatSite, True, False),
+    (FlatSite, False, True), (FlatSite, True, True),
+])
+def test_forward_and_backward(kind, terminal, normalize_position):
     site = kind(1536, terminal).cuda()
     tf32 = torch.backends.cuda.matmul.allow_tf32
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -67,9 +71,9 @@ def test_forward_and_backward(kind, terminal):
                             site.velocity_gains[0].fill_(.2)
             inputs = [x.requires_grad_() for x in (h, v, force) if x is not None] + list(site.parameters())
             q, controls = site(h, v)
-            nxt, velocity = Write.apply(h, v, force, controls)
+            nxt, velocity = Write.apply(h, v, force, controls, normalize_position)
             actual = (q, controls, nxt) + (() if velocity is None else (velocity,))
-            expected = _definition(site, h, v, force)
+            expected = _definition(site, h, v, force, normalize_position)
             torch.testing.assert_close(controls, expected[1], rtol=1e-5, atol=2e-6)
             seeds = tuple(torch.randn_like(x) for x in actual)
             got = torch.autograd.grad(actual, inputs, seeds)
@@ -98,3 +102,28 @@ def test_position_equals_unsplit_without_preview():
         assert velocity is None
         ref, _ = write(h, v, f, pb)
         assert (nxt.float() - ref.float()).norm() < .001 * ref.float().norm()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires BF16 Triton kernels")
+def test_flat_hnorm_preserves_update_memory():
+    h = torch.ones(263, 1536, device="cuda", dtype=torch.bfloat16)
+    v = torch.randn_like(h)
+    z = torch.randn_like(h)
+    c = torch.tensor([.3, .25, .7, .6, -.2, .8], device="cuda").repeat(len(h), 1)
+    # A radial impulse has zero realized displacement, but must enter memory.
+    v[0].zero_()
+    z[0].fill_(1.)
+    args = [x.requires_grad_() for x in (h, v, z, c)]
+    seed = torch.randn_like(h)
+    for fn in (flat_write, Write.apply):
+        raw, before = fn(*args, False)
+        pos, after = fn(*args, True)
+        assert torch.equal(before, after)
+        assert torch.equal(pos[0], h[0]) and raw[0].mean() > 1
+        assert after[0].float().mean() > .19
+        torch.testing.assert_close(pos.float().square().mean(-1), torch.ones_like(c[:, 0]),
+                                   atol=.002, rtol=0)
+        grad0 = torch.autograd.grad(before, args, seed, allow_unused=True)
+        grad1 = torch.autograd.grad(after, args, seed, allow_unused=True)
+        for a, b in zip(grad0, grad1, strict=True):
+            assert (a is None and b is None) or torch.equal(a, b)

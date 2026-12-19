@@ -29,7 +29,7 @@ class FlatSite(ChordSite):
         return norm(q.to(h.dtype)), torch.cat(controls, -1)
 
 
-def flat_write(h, v, force, controls):
+def flat_write(h, v, force, controls, normalize_position=False):
     f = soft_force(force.to(controls.dtype))
     velocity = v.to(controls.dtype)
     denom = velocity.square().mean(-1, keepdim=True).clamp_min(1e-12)
@@ -40,6 +40,9 @@ def flat_write(h, v, force, controls):
 
     step = split(f, controls[..., 1:2], controls[..., 2:3])
     nxt = h.to(controls.dtype) + step
+    if normalize_position:
+        nxt = unit_rms(nxt)
+    # Both arms write the original update, including its radial component.
     if controls.size(-1) == 3:  # Final MLP does not write a velocity.
         return nxt.to(h.dtype), None
     write = split(step, controls[..., 5:6], controls[..., 4:5])
@@ -49,6 +52,7 @@ def flat_write(h, v, force, controls):
 class FlatChord(PositionOnlyChord):
     site_class = FlatSite
     has_velocity = True
+    normalize_position = False
     reference_write = staticmethod(flat_write)
 
 

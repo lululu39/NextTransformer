@@ -1,4 +1,4 @@
-"""BF16 ablation kernels. K=1 is C, K=3/6 is the terminal/ordinary flat sublayer."""
+"""BF16 ablation kernels. K=1 is C, K=3/6 selects a terminal/ordinary Flat or Flat-HNorm write."""
 import torch
 import triton
 import triton.language as tl
@@ -105,7 +105,7 @@ class Read(torch.autograd.Function):
 @triton.jit
 def _write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
            D: tl.constexpr, K: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr,
-           BWD: tl.constexpr):
+           BWD: tl.constexpr, NORMALIZE: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -118,14 +118,7 @@ def _write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
         gh = tl.load(GH + idx, lane < D, 0.).to(tl.float32)
     if K == 1:
         alpha = tl.load(C + c)
-        y = h + alpha * f
-        y2 = tl.sum(y * y, 0) / D
-        yi = tl.rsqrt(tl.maximum(y2, 1e-12))
-        nxt = y * yi
-        if BWD:
-            dh = yi * (gh - tl.where(y2 >= 1e-12, nxt * (tl.sum(gh * nxt, 0) / D), 0.))
-            df = alpha * dh
-            tl.store(DC + c, tl.sum(dh * f, 0))
+        step = alpha * f
     else:
         v = tl.load(V + idx, lane < D, 0.).to(tl.float32)
         v2 = tl.sum(v * v, 0) / D
@@ -134,7 +127,20 @@ def _write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
         gain = tl.load(C + c + 2) - perp
         along = (tl.sum(f * v, 0) / D) / den
         step = perp * f + (gain * along) * v
-        nxt = h + step
+    # Retraction affects the position path alone. The velocity write and its
+    # adjoint see the unnormalized step even when it is parallel to h.
+    nxt = h + step
+    if NORMALIZE:
+        y2 = tl.sum(nxt * nxt, 0) / D
+        yi = tl.rsqrt(tl.maximum(y2, 1e-12))
+        nxt = nxt * yi
+        if BWD:
+            gh = yi * (gh - tl.where(y2 >= 1e-12, nxt * (tl.sum(gh * nxt, 0) / D), 0.))
+    if K == 1:
+        if BWD:
+            df = alpha * gh
+            tl.store(DC + c, tl.sum(gh * f, 0))
+    else:
         if K == 6:
             beta = tl.load(C + c + 3)
             gt = tl.load(C + c + 5)
@@ -143,7 +149,6 @@ def _write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
             if not BWD:
                 tl.store(NV + idx, beta * v + gt * step + (diff * parallel) * v, lane < D)
         if BWD:
-            dh = gh
             ds = gh
             dv = tl.full((BLOCK,), 0., tl.float32)
             if K == 6:
@@ -164,7 +169,7 @@ def _write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
             tl.store(DC + c + 1, tl.sum(ds * (f - along * v), 0))
             tl.store(DC + c + 2, tl.sum(ds * (along * v), 0))
     if BWD:
-        tl.store(DH + idx, dh, lane < D)
+        tl.store(DH + idx, gh, lane < D)
         tl.store(DF + idx, inv * (df - f * (tl.sum(df * f, 0) / D)), lane < D)
     else:
         tl.store(NH + idx, nxt, lane < D)
@@ -172,14 +177,15 @@ def _write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
 
 class Write(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, force, controls):
+    def forward(ctx, h, v, force, controls, normalize_position=None):
         h, force = h.contiguous(), force.contiguous()
         v = v.contiguous() if v is not None else None
         d, k = h.size(-1), controls.size(-1)
+        ctx.normalize_position = (k == 1) if normalize_position is None else normalize_position
         nh = torch.empty_like(h)
         nv = torch.empty_like(v) if k == 6 else None
         _write[(h.numel() // d,)](h, v, force, controls, nh, nv, None, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), FORCE_TAU**2, False,
+                                  d, k, triton.next_power_of_2(d), FORCE_TAU**2, False, ctx.normalize_position,
                                   num_warps=WRITE_WARPS.get(d, 4))
         ctx.save_for_backward(h, v, force, controls)
         return nh, nv
@@ -192,6 +198,6 @@ class Write(torch.autograd.Function):
         dv = torch.empty_like(v) if v is not None else None
         _write[(h.numel() // d,)](h, v, force, controls, None, None, gh.contiguous(),
                                   gv.contiguous() if gv is not None else None, dh, dv, df, dc,
-                                  d, k, triton.next_power_of_2(d), FORCE_TAU**2, True,
+                                  d, k, triton.next_power_of_2(d), FORCE_TAU**2, True, ctx.normalize_position,
                                   num_warps=WRITE_WARPS.get(d, 4))
-        return dh, dv, df, dc
+        return (dh, dv, df, dc, None)[:len(ctx.needs_input_grad)]
