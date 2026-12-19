@@ -41,3 +41,9 @@ Across the eight ranks, BF16 outputs and gradients with FP64 reference norm abov
 The owner requested a pause of [Chord-flat](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e3cd477b) after the 24K validation, full CORE-22 and native checkpoint. Verify the model and all eight optimizer, RNG and data shards before removing earlier checkpoints of this run. Preserve the current W&B history and the original 46,875-step schedule for a future continuation from step 24,001.
 
 The queued [Arc revision](https://github.com/lululu39/NextTransformer/commit/b325fef0695601d8b4064706abdba258fa104e08) first runs a three-update smoke test, then starts the independent 2,000-step screen from seed 42. The data order, batch, optimizer, 40-step warmup and original schedule match the [Dense controls](2026-12-18-dense-position-and-flat.md). The 2K stop includes validation and a resumable checkpoint.
+
+## Original Arc continuation to 8K
+
+The original [Arc run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/ff951455) reached 0.810968 periodic validation BPB at 2,000 steps. The owner queued this same run after [Flat-HNorm](2026-12-19-dense-flat-hnorm.md). The continuation uses [the original source and dependency lock](https://github.com/lululu39/NextTransformer/tree/b325fef0695601d8b4064706abdba258fa104e08), the same W&B ID and the original training directory. The display name retains its 2K suffix.
+
+The model and eight checkpoint shards passed SHA256 verification. Each training stream restored its packing buffer and cursor at row 128,000. The first resumed update is 2,001 with the original learning rate multiplier of 1.0. The 46,875-update schedule remains intact. The only queued segment adds 6,000 updates and ends at 8,388,608,000 cumulative input tokens. At 8K the trainer performs periodic validation and full CORE-22, then saves the complete training state and stops for the owner's decision.
