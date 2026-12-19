@@ -17,20 +17,29 @@ def rotation_coefficients(x):
     return cos, sinc, cosc
 
 
-def reference_write(h, v, force, controls):
+def reference_write(h, v, force, controls, explicit_angle=False):
     def dot(a, b):
         return (a * b).mean(-1, keepdim=True)
 
     dtype = h.dtype
     h, v, force = (t.to(controls.dtype) for t in (h, v, force))
-    _, perp, par, beta, gp, gt = controls.unsqueeze(-1).unbind(-2)
-    f = force * (dot(force, force) + FORCE_TAU**2).rsqrt()
+    _, first, second, beta, gp, gt = controls.unsqueeze(-1).unbind(-2)
+    # The explicit angle uses the same Soft Force denominator once, after
+    # directional weighting and projection, so a zero branch stays at rest.
+    if explicit_angle:
+        # expm1(softplus(kappa)) = exp(kappa). Reuse the fused Chord read.
+        f, perp, gain = force, 1., second.exp() - 2.
+    else:
+        f = force * (dot(force, force) + FORCE_TAU**2).rsqrt()
+        perp, gain = first, second - first
     along = dot(f, v) / dot(v, v).clamp_min(1e-12)
-    update = perp * f + ((par - perp) * along) * v
+    update = perp * f + (gain * along) * v
 
-    # Keep the original position step. Correct storage drift in the source frame.
+    # Correct storage drift in the source frame.
     base = h * dot(h, h).clamp_min(1e-12).rsqrt()
     tangent = update - dot(update, base) * base
+    if explicit_angle:
+        tangent = tangent * (first * (dot(tangent, tangent) + FORCE_TAU**2).rsqrt())
     w = v - dot(v, base) * base
     cos, sinc, cosc = rotation_coefficients(dot(tangent, tangent))
     nxt = cos * base + sinc * tangent
@@ -44,6 +53,8 @@ def reference_write(h, v, force, controls):
 
 
 class ArcChord(SoftUpdateChord):
+    explicit_angle = False
+
     def _ordinary_hidden(self, idx):
         x = self._embed_reference(idx)
         h, v = initial_state(x, 1)
@@ -59,9 +70,9 @@ class ArcChord(SoftUpdateChord):
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=idx.size(1), ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, v = write(h, v, force, controls)
+            h, v = write(h, v, force, controls, self.explicit_angle)
             q, controls = self.residual_maps[2 * i + 1](h, v)
-            h, v = write(h, v, layer.mlp(q), controls)
+            h, v = write(h, v, layer.mlp(q), controls, self.explicit_angle)
         return h, None
 
 
