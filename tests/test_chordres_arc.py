@@ -150,3 +150,84 @@ def test_angle_direction(terminal):
     target = math.cos(angle) * h.float() + math.sin(angle) * direction
     torch.testing.assert_close(y.float(), target, rtol=.004, atol=2e-6)
     assert torch.equal(y[0], y[1])
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_exp_preview_and_force_angle(terminal):
+    from nexttransformer.methods.chordres_arc_exp_force import ExpSite
+
+    d = 1536
+    site = ExpSite(d, terminal).cuda()
+    h = torch.ones(4, d, device="cuda", dtype=torch.bfloat16)
+    v = h.clone()
+    v[:, ::2] = -1
+    z = v.clone()
+    z[1] *= -1
+    z[2] = 0
+    z[3] *= 64
+    with torch.no_grad():
+        site.mix_scales[1] = 1.
+        site.token_weight[1].copy_(v[0].float() / d)
+        for mu in [0., -.8, 1.5, math.pi, 2 * math.pi]:
+            site.mu.fill_(mu)
+            q, c, affine = site(h, v)
+            expected = math.cos(mu) * h.float() + math.sin(mu) * v.float()
+            torch.testing.assert_close(q.float(), expected, rtol=.008, atol=1.e-5)
+        y, _ = ArcWrite.apply(h, v, z, c, True, affine)
+        # With h held fixed, a change of force sign changes the predicted angle.
+        a = torch.nn.functional.softplus(site.steps[0] + torch.tensor([1., -1.], device="cuda"))
+        a = a / math.sqrt(1 + FORCE_TAU**2)
+        expected = a.cos()[:, None] * h[:2].float() + a.sin()[:, None] * z[:2].float()
+        torch.testing.assert_close(y[:2].float(), expected, rtol=.004, atol=1.e-5)
+        assert torch.equal(y[2], h[2])
+        torch.testing.assert_close(y[3].float(), y[0].float(), rtol=.009, atol=.0001)
+
+
+def exp_force_pair(terminal):
+    """Check both paths to the branch, controller weights and shared scales."""
+    from nexttransformer.methods.chordres_arc_exp_force import ExpSite, reference_read
+    from nexttransformer.methods.chordres_update_soft_force import GATE_EPS
+
+    site = ExpSite(1536, terminal).cuda()
+    with torch.no_grad():
+        site.token_weight.normal_(std=.014)
+        site.mix_scales.fill_(.25)
+        site.mu.fill_(-.58)
+        site.steps[0].fill_(-.75)
+        if not terminal:
+            site.velocity_gains[0] = -.3
+    h, v, z = [torch.randn(263, 1536, device="cuda") for _ in range(3)]
+    h = h * h.square().mean(-1, True).rsqrt()
+    v[:16] = 0
+    z[:8] = 0
+    z[16:32] = 0
+    z[32:64] *= 1.e-5
+    z[64:128] *= .05
+    h, v, z = [x.bfloat16().requires_grad_() for x in (h, v, z)]
+    inputs = (h, v, z, *site.parameters())
+    seeds = tuple(torch.randn_like(h) for _ in range(3))
+    q, c, affine = site(h, v)
+    actual = (q, *ArcWrite.apply(h, v, z, c, True, affine))
+
+    # Independent FP64 split at the endpoint. Retain the BF16 read boundary.
+    hd, vd, zd = (a.double() for a in (h, v, z))
+    args = [a.double() if a is not None else None for a in (
+        site.token_weight, site.mu, site.steps, site.beta, site.velocity_gains, site.mix_scales)]
+    query, ctrl, _ = reference_read(h, v, *args)
+    normalized = zd * (zd.square().mean(-1, True) + GATE_EPS).rsqrt()
+    score = (normalized * site.token_weight[1].double()).sum(-1, True)
+    theta = torch.nn.functional.softplus(site.steps[0].double() + site.mix_scales[1].double() * score)
+    packed = torch.cat((ctrl[:, :1], theta, ctrl[:, 2:]), -1)
+    expected = (query, *definition(hd, vd, zd, packed, True))
+    gradients = torch.autograd.grad(actual, inputs, seeds)
+    oracle = torch.autograd.grad(expected, inputs, tuple(g.double() for g in seeds))
+    return actual + gradients, expected + oracle
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_exp_force_vjp(terminal):
+    actual, expected = exp_force_pair(terminal)
+    for i, (a, b) in enumerate(zip(actual, expected, strict=True)):
+        assert torch.isfinite(a).all()
+        diff = (a.double() - b.double()).norm()
+        assert diff <= .015 * b.double().norm() + 1.e-5, (i, diff, b.norm())

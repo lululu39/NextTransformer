@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "519db1ce333350de71c4774a032a22a8865f137b30cd7199cbc59f2e93d4c46d",
+    "method_source_hash": "d0b44a9a7d092bd5764316d775adc2439724b9eb1591f7250bfa703dbee5afd8",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4688197350.069858,
     "relative_error": 0.003381352256711434,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/chord-arc-angle/chordres_arc.json"
+    "cost_record": "../../evidence/costs/chord-arc-exp-force/chordres_arc.json"
   }
 }

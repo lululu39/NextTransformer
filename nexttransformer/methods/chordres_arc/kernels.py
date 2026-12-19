@@ -2,8 +2,10 @@
 import torch
 import triton
 import triton.language as tl
+from triton.language.extra.cuda import libdevice
 
-from nexttransformer.methods.chordres_update_soft_force import FORCE_TAU
+from nexttransformer.methods.chordres_update_soft_force import FORCE_TAU, GATE_EPS
+from nexttransformer.methods.chordres_update_soft_force.read_kernels import _positive
 from nexttransformer.methods.chordres_update_soft_force.kernels import WRITE_WARPS
 
 
@@ -15,7 +17,7 @@ def _pair(a, b, c, d):
 @triton.jit
 def _arc_write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
                D: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, BWD: tl.constexpr,
-               EXPLICIT: tl.constexpr = False):
+               EXPLICIT: tl.constexpr = False, THETA=None, DT=None, EPS: tl.constexpr = 1.e-6):
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + col
@@ -24,7 +26,14 @@ def _arc_write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
     v = tl.load(V + idx, mask, 0.).to(tl.float32)
     z = tl.load(F + idx, mask, 0.).to(tl.float32)
     c = row * 6
-    first = tl.load(C + c + 1)
+    if THETA is not None:
+        weight = tl.load(THETA + col, mask, 0.)
+        zz, zw = tl.reduce((z * z, z * weight), 0, _pair)
+        gate_inv = tl.rsqrt(zz / D + EPS)
+        score = zw * gate_inv
+        first = _positive(tl.load(THETA + D) + score)
+    else:
+        first = tl.load(C + c + 1)
     second = tl.load(C + c + 2)
     beta = tl.load(C + c + 3)
     gp = tl.load(C + c + 4)
@@ -128,8 +137,17 @@ def _arc_write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
         dv = direct + (gain * along) * gupdate + dot * (
             f - tl.where(v2 >= 1e-12, 2. * along * v, 0.))
         if EXPLICIT:
-            dz = gf
-            tl.store(DC + c + 1, gtheta)
+            if THETA is not None:
+                # Add the gradient through the angle predictor before storing dz.
+                draw = gtheta * (-libdevice.expm1(-first))
+                coeff = draw * gate_inv
+                dz = gf + coeff * (weight - (score * gate_inv / D) * z)
+                tl.store(DT + 2 * row, coeff)
+                tl.store(DT + 2 * row + 1, draw)
+                tl.store(DC + c + 1, 0.)
+            else:
+                dz = gf
+                tl.store(DC + c + 1, gtheta)
             tl.store(DC + c + 2, packed_exp * along * step_v)
         else:
             dz = fi * (gf - f * ((perp * step_f + dot * fv) / D))
@@ -144,25 +162,50 @@ def _arc_write(H, V, F, C, NH, NV, GH, GV, DH, DV, DF, DC,
         tl.store(DC + c + 5, ggt - parallel * gr)
 
 
+@triton.jit
+def _theta_partials(Z, DT, PART, ROWS, D: tl.constexpr, BR: tl.constexpr, BC: tl.constexpr):
+    block, tile = tl.program_id(0), tl.program_id(1)
+    row = block * BR + tl.arange(0, BR)
+    col = tile * BC + tl.arange(0, BC)
+    x = tl.load(Z + row[:, None] * D + col[None, :],
+                (row[:, None] < ROWS) & (col[None, :] < D), 0.).to(tl.float32)
+    coeff = tl.load(DT + 2 * row, row < ROWS, 0.)
+    tl.store(PART + block * (D + 1) + col, tl.sum(x * coeff[:, None], 0), col < D)
+    if tile == 0:
+        bias = tl.load(DT + 2 * row + 1, row < ROWS, 0.)
+        tl.store(PART + block * (D + 1) + D, tl.sum(bias, 0))
+
+
 class ArcWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, force, controls, explicit_angle=False):
+    def forward(ctx, h, v, force, controls, explicit_angle=False, theta_affine=None):
         ctx.explicit_angle = explicit_angle
+        assert theta_affine is None or explicit_angle
         h, v, force, controls = (x.contiguous() for x in (h, v, force, controls))
         d = h.size(-1)
         nh, nv = torch.empty_like(h), torch.empty_like(v)
         _arc_write[(h.numel() // d,)](
             h, v, force, controls, nh, nv, None, None, None, None, None, None,
-            d, triton.next_power_of_2(d), FORCE_TAU**2, False, explicit_angle, num_warps=WRITE_WARPS.get(d, 4))
-        ctx.save_for_backward(h, v, force, controls)
+            d, triton.next_power_of_2(d), FORCE_TAU**2, False, explicit_angle, theta_affine, None, GATE_EPS,
+            num_warps=WRITE_WARPS.get(d, 4))
+        ctx.save_for_backward(h, v, force, controls, theta_affine)
         return nh, nv
 
     @staticmethod
     def backward(ctx, gh, gv):
-        h, v, force, controls = ctx.saved_tensors
+        h, v, force, controls, theta_affine = ctx.saved_tensors
         d = h.size(-1)
+        rows = h.numel() // d
+        dt = controls.new_empty((rows, 2)) if theta_affine is not None else None
         dh, dv, df, dc = (torch.empty_like(x) for x in (h, v, force, controls))
         _arc_write[(h.numel() // d,)](
             h, v, force, controls, None, None, gh.contiguous(), gv.contiguous(), dh, dv, df, dc,
-            d, triton.next_power_of_2(d), FORCE_TAU**2, True, ctx.explicit_angle, num_warps=WRITE_WARPS.get(d, 4))
-        return (dh, dv, df, dc, None)[:len(ctx.needs_input_grad)]
+            d, triton.next_power_of_2(d), FORCE_TAU**2, True, ctx.explicit_angle, theta_affine, dt, GATE_EPS,
+            num_warps=WRITE_WARPS.get(d, 4))
+        da = None
+        if dt is not None:
+            splits = triton.cdiv(rows, 128)
+            parts = controls.new_empty((splits, d + 1))
+            _theta_partials[(splits, triton.cdiv(d, 64))](force, dt, parts, rows, d, 128, 64)
+            da = parts.sum(0)
+        return (dh, dv, df, dc, None, da)[:len(ctx.needs_input_grad)]
