@@ -23,3 +23,11 @@ The [fixed-shape check](../../evidence/costs/rotational-memory/rotational_memory
 - Across eight ranks at D = 1,536, the lowest vector gradient cosine against the FP64 reference with matching BF16 state boundaries was 0.9999986. Worst relative vector gradient error was 0.164%. The largest observed relative change in memory norm after 45 synthetic BF16 rotations was 0.179%.
 - The 169 shared tensors and initial logits matched Standard Residual bitwise. The variable-length scorer completed all 22 CORE tasks with up to 32 examples per task and a 2,048-token cap. A subsequent FSDP forward and backward on 256 synthetic tokens per rank produced finite gradients for all 169 trainable tensors.
 - One fused transition and next read on 8 × 2,048 × 1,536 activations took 107 µs forward and 336 µs forward plus backward. The unfused Torch reference took 4,566 µs and 13,815 µs respectively. These are medians of eight rank medians over 31 CUDA Graph replays on shared GPUs. They measure only the transition, excluding the branch computations.
+
+## Dense 8K launch
+
+[Rotational Memory](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e46a006e) launched on 19 December 2026 at 18:18 Beijing time from [4d6f2b2](https://github.com/lululu39/NextTransformer/tree/4d6f2b20c3ad3e8bf28c82ee071aea3cec7fd92b) with its pinned uv.lock. The owner stopped [EndpointRes](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/7e1503d8) early and requested that its checkpoints be discarded. The training protocol, ClimbMix manifest, tokenizer and evaluation settings match that run. The only change in the model configuration is the method.
+
+A separate real-data smoke check ran three updates with tracking disabled. Loss fell from 10.397694 to 10.240797. Updates 2 and 3 averaged 549K tokens/s across eight GPUs, compared with 563K in the corresponding EndpointRes smoke check. Peak allocated memory was 48.93 GiB. This short measurement covers startup.
+
+The tracked run starts fresh with seed 42, BF16 and eight H100s. Each rank accumulates eight microbatches of eight 2,048-token sequences. The native 46,875-step Muon + AdamW schedule retains 40 warmup steps. Validation runs every 250 updates. The run keeps two rolling checkpoints every 500 updates and stops after the 8,000-step validation, full CORE-22 and resumable checkpoint at 8,388,608,000 tokens.
