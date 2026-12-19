@@ -26,3 +26,5 @@ Each W starts at zero. Each scale starts at 0.01 and each bias at 0.01 radians. 
 The separate three-update real-data check ran with tracking disabled. Loss decreased from 10.397691 to 10.240868. Updates two and three averaged 546K tokens/s across eight H100s. Peak allocated memory reached 48.93 GiB. All 46 projection weights, scales and biases changed from their initial values. The tracked run then started from scratch with seed 42.
 
 Each GPU accumulates eight microbatches of eight 2,048-token sequences in BF16. The native 46,875-step Muon and AdamW schedule retains 40 warmup steps. Validation runs every 250 updates. Two rolling checkpoints are kept at a 500-step interval. The segment ends after the 8,000-step validation, full CORE-22 and resumable checkpoint at 8,388,608,000 tokens.
+
+The user stopped this run at 19:19 Beijing time on 19 December 2026 to run [Ambient Chord with fixed zero initial velocity](2026-12-19-dense-ambient-zero.md). The last training log was at step 510. Step 500 validation BPB was 0.930007. This segment ended before its first full CORE evaluation.
