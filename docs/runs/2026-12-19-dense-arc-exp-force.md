@@ -4,7 +4,7 @@ This 2,000-update experiment changes two choices together relative to [Arc-angle
 
 ## Read and write
 
-The [exponential read](../../nexttransformer/methods/chordres_arc_exp_force/__init__.py) predicts μ, κ, β and the two velocity gains from h. It advances along μv on the sphere. The signed μ can also move the read backwards. The [write](../../nexttransformer/methods/chordres_arc/kernels.py) predicts the target angle θ from the normalized raw branch output z, using the original angle row, bias and position scale.
+The [exponential read](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods/chordres_arc_exp_force/__init__.py) predicts μ, κ, β and the two velocity gains from h. It advances along μv on the sphere. The signed μ can also move the read backwards. The [write](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods/chordres_arc/kernels.py) predicts the target angle θ from the normalized raw branch output z, using the original angle row, bias and position scale.
 
     b = N(h)
     w = P_b(v)
@@ -21,7 +21,7 @@ The branch retains its input RMSNorm and BF16 boundary. Starting-frame projectio
 
 ## Verification and budget
 
-The read packs the force predictor once per sublayer. The fused write computes the angle and its force derivative in registers and reduces the parameter gradients in tiles. The reference and kernel paths support terminal and ordinary sublayers. [Tests](../../tests/test_chordres_arc.py) cover both signs of μ, zero velocity, whole and half turns, changing the force at a fixed position, a zero branch, and the complete read/write gradients. The eight-H100 comparison with the FP64 oracle, including the BF16 read boundary, measured minimum output cosine above 0.999998 and gradient cosine above 0.999999. All 22 CORE tasks passed a capped smoke check at up to 32 examples each with 463 input shapes. The subsequent eight-way FSDP backward on 256 synthetic tokens per rank produced finite gradients on all 440 trainable tensors.
+The read packs the force predictor once per sublayer. The fused write computes the angle and its force derivative in registers and reduces the parameter gradients in tiles. The reference and kernel paths support terminal and ordinary sublayers. [Tests](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/tests/test_chordres_arc.py) cover both signs of μ, zero velocity, whole and half turns, changing the force at a fixed position, a zero branch, and the complete read/write gradients. The eight-H100 comparison with the FP64 oracle, including the BF16 read boundary, measured minimum output cosine above 0.999998 and gradient cosine above 0.999999. All 22 CORE tasks passed a capped smoke check at up to 32 examples each with 463 input shapes. The subsequent eight-way FSDP backward on 256 synthetic tokens per rank produced finite gradients on all 440 trainable tensors.
 
 The [calibration](../../evidence/costs/chord-arc-exp-force/chordres_arc_exp_force.json) gives 1,356,230,306 parameters and 4.691022 GFLOPs/token (+0.3986% relative to the Dense anchor). The earlier two Arc methods retained their exact FLOP counts after re-auditing the shared write. Median time for a residual read and write with backward at 16,384 rows by 1,536 channels was 714.53 µs versus 623.58 µs for Arc-angle. This excludes the backbone and optimizer. The comparison used 31 interleaved CUDA graph replays per rank and the median of the eight rank medians.
 

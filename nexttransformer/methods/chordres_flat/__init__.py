@@ -2,8 +2,9 @@
 import torch
 from torch.nn import functional as F
 
-from nexttransformer.methods.chordres_position_only import PositionOnlyChord, gate, soft_force
-from nexttransformer.methods.chordres_update_soft_force import ChordSite, frozen as frozen, unit_rms
+from nexttransformer.methods.chordres_update_soft_force import (
+    FORCE_TAU, GATE_EPS, ChordSite, SoftUpdateChord, frozen as frozen, initial_state, unit_rms,
+)
 from nexttransformer.models.backbone import norm
 
 
@@ -17,20 +18,23 @@ class FlatSite(ChordSite):
         weight = self.token_weight * torch.cat(scales)[:, None]
         bias = torch.cat(bias)
         if h.is_cuda and h.dtype == torch.bfloat16:
-            from nexttransformer.methods.chordres_position_only.kernels import Read
+            from nexttransformer.methods.chordres_flat.kernels import Read
             return Read.apply(h, v, weight, bias)
-        z = gate(h, weight, bias)
+        x = h.to(weight.dtype)
+        inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
+        z = F.linear(x, weight) * inv + bias
         mu = z[..., :1]
         controls = [mu, F.softplus(z[..., 1:3])]
         if self.beta is not None:
             controls.extend((z[..., 3:4].sigmoid(), z[..., 4:6]))
         # Only normalize the branch input. The unit-sphere shortcut is invalid here.
-        q = unit_rms(h.to(z.dtype) + mu * v.to(z.dtype))
+        q = unit_rms(x + mu * v.to(z.dtype))
         return norm(q.to(h.dtype)), torch.cat(controls, -1)
 
 
-def flat_write(h, v, force, controls, normalize_position=False):
-    f = soft_force(force.to(controls.dtype))
+def flat_write(h, v, force, controls):
+    z = force.to(controls.dtype)
+    f = z * (z.square().mean(-1, keepdim=True) + FORCE_TAU**2).rsqrt()
     velocity = v.to(controls.dtype)
     denom = velocity.square().mean(-1, keepdim=True).clamp_min(1e-12)
 
@@ -40,20 +44,33 @@ def flat_write(h, v, force, controls, normalize_position=False):
 
     step = split(f, controls[..., 1:2], controls[..., 2:3])
     nxt = h.to(controls.dtype) + step
-    if normalize_position:
-        nxt = unit_rms(nxt)
-    # Both arms write the original update, including its radial component.
     if controls.size(-1) == 3:  # Final MLP does not write a velocity.
         return nxt.to(h.dtype), None
     write = split(step, controls[..., 5:6], controls[..., 4:5])
     return nxt.to(h.dtype), (controls[..., 3:4] * velocity + write).to(v.dtype)
 
 
-class FlatChord(PositionOnlyChord):
+class FlatChord(SoftUpdateChord):
     site_class = FlatSite
-    has_velocity = True
-    normalize_position = False
-    reference_write = staticmethod(flat_write)
+
+    def _ordinary_hidden(self, idx):
+        h, v = initial_state(self._embed_reference(idx), self.groups)
+        write = flat_write
+        if h.is_cuda and h.dtype == torch.bfloat16:
+            from nexttransformer.methods.chordres_flat.kernels import Write
+            write = Write.apply
+        cos_sin = self.cos[:, :idx.size(1)], self.sin[:, :idx.size(1)]
+        for i, layer in enumerate(self.transformer.h):
+            ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
+            window = self._window(i, self.config.n_layer)
+            q, controls = self.residual_maps[2 * i](h, v)
+            force = layer.attn(q, ve, cos_sin, window, None)
+            self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
+                         sequence_len=idx.size(1), ve=ve is not None, mixer="softmax", residual=self.config.method)
+            h, v = write(h, v, force, controls)
+            q, controls = self.residual_maps[2 * i + 1](h, v)
+            h, v = write(h, v, layer.mlp(q), controls)
+        return h, None
 
 
 model = FlatChord

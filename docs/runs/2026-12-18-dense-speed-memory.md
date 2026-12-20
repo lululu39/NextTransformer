@@ -8,14 +8,14 @@ Every cell uses q = N(h + mu v) to evaluate the branch, soft force with tau 0.05
 
 | Origin | Latest displacement only | Learned velocity memory |
 | --- | --- | --- |
-| h | [Step memory](../../configs/residual/chordres_step_memory.json) | [Original Chord](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/61fdbef5) 0.811408 |
-| q | [Anchor step memory](../../configs/residual/chordres_anchor_step_memory.json) | [Historical anchor](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/6c82dd35) 0.813242 |
+| h | [Step memory](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/chordres_step_memory.json) | [Original Chord](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/61fdbef5) 0.811408 |
+| q | [Anchor step memory](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/chordres_anchor_step_memory.json) | [Historical anchor](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/6c82dd35) 0.813242 |
 
 The first two new runs set v_next = d. They omit the unneeded retention and gain parameters. The historical controls learn v_next = beta u + gamma_parallel d_parallel + gamma_perp d_perp with the split along u. Rows compare the whole memory update, including its extra parameters. Columns compare where the residual correction starts. Both rows retain the lookahead read. The two historical runs are reused at update 2,000.
 
 ## Third run, velocity first
 
-[Velocity-first Chord](../../configs/residual/chordres_velocity_first.json) uses [B](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e98f14c0) as the paired control. It keeps zero initial velocity, four h-conditioned controls, no directional splits, and the spherical state. First compute the soft force f at q.
+[Velocity-first Chord](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/chordres_velocity_first.json) uses [B](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e98f14c0) as the paired control. It keeps zero initial velocity, four h-conditioned controls, no directional splits, and the spherical state. First compute the soft force f at q.
 
     w = beta * v + gamma * f
     h_next = N(h + alpha * w)
@@ -31,4 +31,4 @@ This borrows the order of a momentum update. TMMFormer additionally normalizes v
 | Anchor step memory | 1,356,022,766 | +0.201% |
 | Velocity first | 1,356,093,514 | +0.209% |
 
-The fixed-shape cost audit and method fingerprints passed. Eight-rank [forward and derivative checks](../../tests/test_chord_step_memory.py) covered all three fused writes, rest and nonzero movement, the normalized anchor gradient, and the final velocity coefficients. A separate eight-rank FSDP forward/backward used 256 synthetic tokens per rank and yielded finite gradients for all trainable tensors. Each real-data smoke test must pass before its corresponding fresh training run starts.
+The fixed-shape cost audit and method fingerprints passed. Eight-rank [forward and derivative checks](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/tests/test_chord_step_memory.py) covered all three fused writes, rest and nonzero movement, the normalized anchor gradient, and the final velocity coefficients. A separate eight-rank FSDP forward/backward used 256 synthetic tokens per rank and yielded finite gradients for all trainable tensors. Each real-data smoke test must pass before its corresponding fresh training run starts.

@@ -34,6 +34,8 @@ recurrent depth, sparse and linear attention, residual-stream variants and hybri
 49.152B tokens, at the same theoretical training FLOPs per token, and evaluates them at the same checkpoints. Every
 result is an audited, file-backed record, and AI agents can research new architectures under the very same rules.
 
+**Flat and Chord research on this fork** · [Dense baselines, kernels and experiment archive](nexttransformer/methods/chordres_flat/README.md)
+
 ## News
 
 - <img src="https://img.shields.io/badge/NEW-E5607E?style=flat-square" alt="New" height="18"> **2026-12-02** · **mHC, SimpleHC and HC** complete the [d1024-240tpp](https://interactive-active-ai.github.io/NextTransformer/#leaderboard?track=d1024-240tpp) MoE comparison. All five baselines now have audited results at both widths. Contributed by [@Selen-Suyue](https://github.com/Selen-Suyue) and [@Enderfga](https://github.com/Enderfga).

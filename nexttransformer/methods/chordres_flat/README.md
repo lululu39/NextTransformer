@@ -1,0 +1,44 @@
+# Flat and Chord research
+
+Use Flat as the baseline for experiments on how a token updates its memory across depth. The three maintained Dense methods share the same backbone, Soft Force and fixed zero initial velocity. Each carries two D-dimensional vectors per token.
+
+| Method | Configuration | Implementation | Run |
+|---|---|---|---|
+| Flat | [chordres_flat](../../../configs/residual/chordres_flat.json) | [Reference](./__init__.py) · [Triton](./kernels.py) | [e3cd477b](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e3cd477b) |
+| Chord | [chordres_update_soft_force](../../../configs/residual/chordres_update_soft_force.json) | [Spherical position and tangent velocity](../chordres_update_soft_force/) | [61fdbef5](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/61fdbef5) |
+| MH-Chord | [chordres_channel_groups4_beta_ladder](../../../configs/residual/chordres_channel_groups4_beta_ladder.json) | [Four heads with group-local reads](../chordres_channel_groups4_beta_ladder/) | [58c270d6](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/58c270d6) |
+
+The [fixed-recursive Dense and MoE ports](../../../docs/runs/2026-12-05-chord-ports.md) of Chord and MH-Chord remain available.
+
+## Flat update
+
+Each attention or FFN reads its own six token-dependent controls from h. Split the normalized branch output f and the position update U along the incoming memory v. With zero v, both parallel components are zero.
+
+```text
+q = RMSNorm(h + μv)
+z = Branch(q)
+f = z / sqrt(mean(z²) + 0.05²)
+U = α∥ f∥ + α⊥ f⊥
+h′ = h + U
+v′ = βv + γ∥ U∥ + γ⊥ U⊥
+```
+
+Only the branch input is normalized at read time. After initialization, both stored states have unconstrained norms. The last FFN only writes h. For memory comparisons, keep the position update and read fixed and change the final line.
+
+## Experiment archive
+
+The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
+
+```sh
+git fetch origin tag archive/chord-experiments-20261220
+git worktree add --detach .agent-work/chord-archive archive/chord-experiments-20261220
+```
+
+| Experiments | Reports and reproduction details |
+|---|---|
+| Direction and velocity controls | [B and TMMFormer](../../../docs/runs/2026-12-18-dense-momentum-4k.md) · [C and Flat](../../../docs/runs/2026-12-18-dense-position-and-flat.md) · [Step memory, anchor and velocity-first](../../../docs/runs/2026-12-18-dense-speed-memory.md) |
+| Flat controls | [No velocity](../../../docs/runs/2026-12-18-dense-flat-no-velocity-2k.md) · [Position normalization](../../../docs/runs/2026-12-19-dense-flat-hnorm.md) |
+| Spherical motion | [Arc](../../../docs/runs/2026-12-19-dense-arc-transport.md) · [Arc-angle](../../../docs/runs/2026-12-19-dense-arc-angle.md) · [Arc-exp-force](../../../docs/runs/2026-12-19-dense-arc-exp-force.md) |
+| Other residual updates | [EndpointRes](../../../docs/runs/2026-12-19-dense-endpoint-residual.md) · [Rotational Memory](../../../docs/runs/2026-12-19-dense-rotational-memory.md) · [Joint Rotation](../../../docs/runs/2026-12-19-dense-joint-rotation.md) |
+
+Earlier methods were already archived before this tag. See [the earlier variants](https://github.com/lululu39/NextTransformer/tree/85e2166721afe4177bda915368d725830c47de18/nexttransformer/methods) and the [fixed-zero Ambient run](../../../docs/runs/2026-12-19-dense-ambient-zero.md). Use the training revision in each report for exact reproduction. For example, [the original Flat run](https://github.com/lululu39/NextTransformer/tree/e53436e50c035f33c214995bfa4c546e175f6c65) uses an older kernel import path. The cleaned plugin accepts its weights with the same parameter names and shapes.

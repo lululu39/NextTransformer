@@ -26,15 +26,19 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 - Select candidates with training loss or the dev split (`shard_06541.parquet`). The validation shard and CORE-22
   are reserved for the formal run.
 
-## Chord research defaults on this fork
+## Flat and Chord research on this fork
 
+- Use [six-control Flat](configs/residual/chordres_flat.json) as the baseline for
+  depth-memory research. Keep its zero initial memory, lookahead, Soft Force
+  and position update fixed when comparing memory writes. See the
+  [method guide and archive](nexttransformer/methods/chordres_flat/README.md).
 - Default new Chord runs to simple tangent projection (project-only). Keep
   the position on the unit-RMS sphere and project the velocity update to the
   tangent plane at the new position. Use ambient velocity for named ablations.
 - Use [fixed zero initial velocity](configs/residual/chordres_update_soft_force.json)
   by default. Each token starts with v0 = 0 and updates its velocity across
   depth. The [completed 49.152B-token run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/61fdbef5)
-  is the reference for this default. The second supported design uses
+  is the reference for this default. The multi-head Chord variant uses
   [four group-local heads](configs/residual/chordres_channel_groups4_beta_ladder.json)
   and initial retentions of 0.2, 0.4, 0.6 and 0.8. Both use soft force at τ=0.05.
   Historical variants and their original launchers are available at

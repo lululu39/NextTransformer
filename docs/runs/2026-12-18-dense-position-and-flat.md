@@ -4,7 +4,7 @@ The [B and TMMFormer](2026-12-18-dense-momentum-4k.md) screen was shortened to 2
 
 | Method | Paired control | Trainable dynamics | Total parameters | Cost deviation |
 | --- | --- | --- | ---: | ---: |
-| [C](../../configs/residual/chordres_position_only.json) | B | Token-dependent position step only | 1,355,881,316 | +0.102% |
+| [C](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/chordres_position_only.json) | B | Token-dependent position step only | 1,355,881,316 | +0.102% |
 | [Chord-flat](../../configs/residual/chordres_flat.json) | [Full Chord](2026-11-25-default-chordres-49b.md) | Six token-dependent controls, two directional splits | 1,356,230,306 | +0.219% |
 
 ## What each comparison identifies
@@ -29,7 +29,7 @@ The [existing anchor comparison](2026-12-01-chord-lookahead-anchor-2k.md) alread
 
 Use the identical ClimbMix manifest and tokenizer, seed 42, BF16, 23 layers of width 1536, FFN 6144, native VE, smear, zero branch output projections, native optimizer and 40 warmup steps. Eight H100s each use eight rows of 2,048 tokens and eight accumulation steps. Each fresh run stops after the validation and complete checkpoint at 2,097,152,000 input tokens. Evaluation runs every 250 updates. CORE starts at 8,000.
 
-Fixed-shell calibration and the method fingerprints passed. [GPU tests](../../tests/test_chord_dense_ablations.py) compared outputs and vector-Jacobian products against explicit formulas, including zero force, nonzero controls, terminal writes, and the C vs. B read with zero lookahead. All eight ranks passed. A separate eight-way FSDP forward and backward on 256 synthetic tokens per rank gave finite gradients for 304 trainable tensors in C and 440 in Chord-flat. Each native job is gated on its own real-data smoke test after the predecessor releases the devices.
+Fixed-shell calibration and the method fingerprints passed. [GPU tests](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/tests/test_chord_dense_ablations.py) compared outputs and vector-Jacobian products against explicit formulas, including zero force, nonzero controls, terminal writes, and the C vs. B read with zero lookahead. All eight ranks passed. A separate eight-way FSDP forward and backward on 256 synthetic tokens per rank gave finite gradients for 304 trainable tensors in C and 440 in Chord-flat. Each native job is gated on its own real-data smoke test after the predecessor releases the devices.
 
 ## Chord-flat continuation
 

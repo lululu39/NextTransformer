@@ -16,11 +16,11 @@ The stored h is unconstrained after each write. The branch read retains Flat's F
 - Compare to C for the effect of normalizing the stored position without velocity. C's stored position is already normalized, so it only uses the native pre-norm on read.
 - Compare to Standard Residual for the combined effect of Soft Force and the dynamic step. The official Dense baseline also uses learned per-block residual and input mixing and midpoint backout.
 
-The model uses the fixed 23-layer shell, width 1536, FFN 6144, native VE, smear, zero branch projections, BF16, the same ClimbMix order and seed 42. The [calibration](../../configs/residual/chordres_flat_no_velocity.json) gives 1,355,881,316 parameters and +0.102% relative to the compute anchor. Keep native Muon and AdamW, the 40-step warmup and 46,875-step schedule. Eight H100s each process 8 rows of 2,048 tokens with accumulation 8. The stop at 2,097,152,000 tokens includes validation and a resumable checkpoint.
+The model uses the fixed 23-layer shell, width 1536, FFN 6144, native VE, smear, zero branch projections, BF16, the same ClimbMix order and seed 42. The [calibration](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/chordres_flat_no_velocity.json) gives 1,355,881,316 parameters and +0.102% relative to the compute anchor. Keep native Muon and AdamW, the 40-step warmup and 46,875-step schedule. Eight H100s each process 8 rows of 2,048 tokens with accumulation 8. The stop at 2,097,152,000 tokens includes validation and a resumable checkpoint.
 
 ## Verification
 
-[GPU checks](../../tests/test_chordres_flat_no_velocity.py) on every rank matched the read, step and output of Flat with zero incoming velocity bitwise for synthetic ordinary and terminal sites. The derivative checks cover zero, tiny and typical branch outputs. The eight-way FSDP synthetic forward and backward with 256 tokens per rank had finite gradients for all 304 trainable tensors. The queue gates the fresh training run on its own three-step native smoke test.
+[GPU checks](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/tests/test_chordres_flat_no_velocity.py) on every rank matched the read, step and output of Flat with zero incoming velocity bitwise for synthetic ordinary and terminal sites. The derivative checks cover zero, tiny and typical branch outputs. The eight-way FSDP synthetic forward and backward with 256 tokens per rank had finite gradients for all 304 trainable tensors. The queue gates the fresh training run on its own three-step native smoke test.
 
 ## Result
 

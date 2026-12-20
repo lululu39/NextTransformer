@@ -4,8 +4,8 @@ Run B first, followed by TMMFormer. Compare to the [single-head Chord reference]
 
 | Method | Parameters | Cost vs. anchor | Initial velocity |
 | --- | ---: | ---: | --- |
-| [B](../../configs/residual/chordres_unsplit.json) | 1,356,090,439 | +0.314% | Zero |
-| [TMMFormer](../../configs/residual/tmmformer.json) | 1,409,429,440 | +0.112% | Independent token and position tables |
+| [B](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/chordres_unsplit.json) | 1,356,090,439 | +0.314% | Zero |
+| [TMMFormer](https://github.com/lululu39/NextTransformer/blob/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual/tmmformer.json) | 1,409,429,440 | +0.112% | Independent token and position tables |
 
 ## Residual updates
 
