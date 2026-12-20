@@ -41,6 +41,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Flat-TTT-MLP](../../../docs/runs/2026-12-20-flat-ttt-mlp.md) treats each token's second vector as the weights of 12 small predictors. Each sublayer reads the predicted displacement and updates the weights from the realized displacement.
 
+[Flat Kalman Delta](../../../docs/runs/2026-12-20-flat-kalman.md) estimates the correction gain from a predicted variance. The isotropic and diagonal plugins use one and D variance entries per token respectively.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
