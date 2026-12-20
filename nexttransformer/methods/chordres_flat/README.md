@@ -39,6 +39,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Flat-Delta-Erase and Flat-Delta-Group16](../../../docs/runs/2026-12-20-flat-delta-gates.md) separately test independent erase and write rates and 16 retention rates with one full-width Delta correction.
 
+[Group16-h0 and state-dependent Delta](../../../docs/runs/2026-12-20-flat-delta-feedback.md) test a shared initial embedding in Group16 and a memory-dependent correction direction in the original Delta.
+
 [Flat-TTT-MLP](../../../docs/runs/2026-12-20-flat-ttt-mlp.md) treats each token's second vector as the weights of 12 small predictors. Each sublayer reads the predicted displacement and updates the weights from the realized displacement.
 
 [Flat Kalman Delta](../../../docs/runs/2026-12-20-flat-kalman.md) estimates the correction gain from a predicted variance. The isotropic and diagonal plugins use one and D variance entries per token respectively.

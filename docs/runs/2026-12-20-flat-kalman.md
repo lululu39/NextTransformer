@@ -2,7 +2,7 @@
 
 [Reference](../../nexttransformer/methods/chordres_flat_kalman_iso/__init__.py) · [Fused Triton forward and backward](../../nexttransformer/methods/chordres_flat_kalman_iso/kernels.py) · [Tests](../../tests/test_chordres_flat_kalman.py) · [Cost audit](../../evidence/costs/chord-flat-kalman/summary.json)
 
-Implemented and checked at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114). The isotropic run was subsequently queued. The diagonal model has only been checked.
+Implemented and checked at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114). The isotropic run completed 2K and the diagonal model was subsequently queued.
 
 ## Recurrence
 
@@ -42,3 +42,5 @@ Bytes cover the extra state carried from one sublayer to the next, excluding h a
 At 20:49 Beijing time on 20 December 2026, the controller was armed behind [Flat-Delta-Group16](2026-12-20-flat-delta-gates.md). Only the D+1 plugin is scheduled. The controller checks a separate three-step real-data smoke run before starting `dense-Flat-Kalman-Iso-2k-seed42` from scratch at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114).
 
 The ClimbMix manifest, tokenizer, uv.lock, seed 42, BF16, attention and MLP initialization, optimizer and schedule match [Flat-Complement-Delta](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/3faa35a7). Eight H100s each accumulate eight microbatches of eight sequences at context 2,048 for 1,048,576 tokens per update. Keep the 40-step warmup and original 46,875-step schedule. The segment evaluates BPB every 250 steps and saves a resumable checkpoint at 2,000 updates (2,097,152,000 tokens). The first full CORE milestone lies beyond this segment.
+
+[Isotropic Kalman](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/7ec7f9f7) completed step 2,000 at 23:24 Beijing time on 20 December with validation BPB 0.809007. The [follow-up queue](2026-12-20-flat-delta-feedback.md) includes Diagonal Kalman with the same source, budget and protocol.
