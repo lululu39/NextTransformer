@@ -37,6 +37,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Flat-Complement-Delta](../../../docs/runs/2026-12-20-flat-complement-delta.md) uses Aligned's five controls to correct a scalar prediction along the part of the current displacement orthogonal to the new position.
 
+[Flat-Delta-Erase and Flat-Delta-Group16](../../../docs/runs/2026-12-20-flat-delta-gates.md) separately test independent erase and write rates and 16 retention rates with one full-width Delta correction.
+
 [Flat-TTT-MLP](../../../docs/runs/2026-12-20-flat-ttt-mlp.md) treats each token's second vector as the weights of 12 small predictors. Each sublayer reads the predicted displacement and updates the weights from the realized displacement.
 
 ## Experiment archive
