@@ -20,7 +20,8 @@ def _triple(a, b, c, d, e, f):
 
 @triton.jit
 def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
-           K: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, TOL2: tl.constexpr, BWD: tl.constexpr):
+           K: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, TOL2: tl.constexpr, BWD: tl.constexpr,
+           FEEDBACK: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
@@ -54,29 +55,47 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
     r = sx / safe_x
     u = step - r * x
     prior = beta * m
+    if FEEDBACK:
+        # Write along D u while preserving the correction measured along u.
+        energy = beta * beta * (mm / D) + 1.e-12
+        relative = prior * prior / energy
+        metric = 1. / (1. + relative)
+        direction = metric * u
+    else:
+        direction = u
     if BWD:
         gh = tl.load(GH + idx, mask, 0.).to(tl.float32)
         gm = tl.load(GM + idx, mask, 0.).to(tl.float32)
-        uu, ub, ug = tl.reduce((u * u, u * prior, u * gm), 0, _triple)
+        uu, ub, ug = tl.reduce((u * u, u * prior, direction * gm), 0, _triple)
     else:
         uu, ub = tl.reduce((u * u, u * prior), 0, _pair)
     valid = uu > TOL2 * ss
     safe_u = tl.where(valid, uu, 1.)
     pred = ub / safe_u
     rate = tl.where(valid, eta, 0.)
-    if K == 6:
+    if FEEDBACK:
+        normalizer = tl.where(valid, tl.sum(u * direction, 0), 1.)
+        gain = rate * (uu - ub) / normalizer
+    elif K == 6:
         write = tl.sigmoid(tl.load(C + c + 5))
         gain = tl.where(valid, rate * (1. - pred) + (write - eta), 0.)
     else:
         gain = rate * (1. - pred)
     if not BWD:
         tl.store(HN + idx, x, mask)
-        tl.store(MN + idx, prior + gain * u, mask)
+        tl.store(MN + idx, prior + gain * direction, mask)
     else:
         # Differentiate both the scalar prediction and its write direction.
-        a = rate * (ug / safe_u)
-        db = gm - a * u
-        du = gain * gm - a * (prior - 2. * pred * u)
+        if FEEDBACK:
+            w = ug / normalizer
+            du = gain * metric * gm + w * (rate * (2. * u - prior) - 2. * gain * direction)
+            drho = -gain * metric * direction * (gm - w * u)
+            # The RMS scale couples all channels in the metric.
+            db = gm - rate * w * u + (2. * prior / energy) * (drho - tl.sum(drho * relative, 0) / D)
+        else:
+            a = rate * (ug / safe_u)
+            db = gm - a * u
+            du = gain * gm - a * (prior - 2. * pred * u)
         if K == 20:
             ux = tl.sum(du * x, 0)
             # Pad only the local gate reduction. All dot products above
@@ -118,14 +137,17 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
 
 class DeltaWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, force, controls):
+    def forward(ctx, h, m, force, controls, feedback=False):
+        if feedback and controls.size(-1) != 5:
+            raise ValueError("State feedback uses the original five Delta controls")
+        ctx.feedback = feedback
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d = h.size(-1)
         if controls.size(-1) not in (5, 6, 20) or (controls.size(-1) == 20 and d % 16):
             raise ValueError("Invalid Delta control count or group width")
         hn, mn = torch.empty_like(h), torch.empty_like(m)
         _write[(h.numel() // d,)](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                                  d, controls.size(-1), triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, False,
+                                  d, controls.size(-1), triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, False, feedback,
                                   num_warps=WRITE_WARPS.get(d, 4))
         ctx.save_for_backward(h, m, force, controls)
         return hn, mn
@@ -136,6 +158,6 @@ class DeltaWrite(torch.autograd.Function):
         d = h.size(-1)
         dh, dm, dz, dc = (torch.empty_like(x) for x in (h, m, force, controls))
         _write[(h.numel() // d,)](h, m, force, controls, None, None, gh.contiguous(), gm.contiguous(),
-                                  dh, dm, dz, dc, d, controls.size(-1), triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, True,
+                                  dh, dm, dz, dc, d, controls.size(-1), triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, True, ctx.feedback,
                                   num_warps=WRITE_WARPS.get(d, 4))
-        return dh, dm, dz, dc
+        return (dh, dm, dz, dc, None)[:len(ctx.needs_input_grad)]

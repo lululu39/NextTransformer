@@ -11,7 +11,7 @@ from nexttransformer.methods.chordres_update_soft_force import (
 KEY_REL_TOL_SQ = 1.e-12
 
 
-def delta_write(h, m, force, controls):
+def delta_write(h, m, force, controls, feedback=False):
     """Solve the scalar prediction problem without forming the normalized key."""
     z, memory = force.to(controls.dtype), m.to(controls.dtype)
     # The original five rows stay in place. Extra rows are either the
@@ -31,6 +31,14 @@ def delta_write(h, m, force, controls):
     prior = beta * memory
     uu = u.square().sum(-1, keepdim=True)
     valid = uu > KEY_REL_TOL_SQ * step.square().sum(-1, keepdim=True)
+    if feedback:
+        energy = prior.square()
+        metric = 1. / (1. + energy / (energy.mean(-1, keepdim=True) + 1.e-12))
+        direction = metric * u
+        denom = (u * direction).sum(-1, keepdim=True)
+        error = uu - (u * prior).sum(-1, keepdim=True)
+        gain = torch.where(valid, logit.sigmoid() * error / torch.where(valid, denom, 1.), 0.)
+        return hn.to(h.dtype), (prior + gain * direction).to(m.dtype)
     pred = (u * prior).sum(-1, keepdim=True) / torch.where(valid, uu, 1.)
     erase = logit.sigmoid()
     if controls.size(-1) == 6:
@@ -43,9 +51,16 @@ def delta_write(h, m, force, controls):
 
 class FlatComplementDelta(SoftUpdateChord):
     site_class = AlignedSite
+    copy_position = False
+    feedback = False
 
     def _ordinary_hidden(self, idx):
-        h, m = initial_state(self._embed_reference(idx), self.groups)
+        x = self._embed_reference(idx)
+        if self.copy_position:
+            from nexttransformer.methods.chordres_update_soft_force import unit_rms
+            h = m = unit_rms(x).to(x.dtype)
+        else:
+            h, m = initial_state(x, self.groups)
         write, last = delta_write, flat_write
         if h.is_cuda and h.dtype == torch.bfloat16:
             from nexttransformer.methods.chordres_flat.kernels import Write
@@ -61,12 +76,12 @@ class FlatComplementDelta(SoftUpdateChord):
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, m = write(h, m, force, controls)
+            h, m = write(h, m, force, controls, self.feedback)
             q, controls = self.residual_maps[2 * i + 1](h, m)
             force = layer.mlp(q)
             if i == depth - 1:
                 return last(h, m, force, controls)
-            h, m = write(h, m, force, controls)
+            h, m = write(h, m, force, controls, self.feedback)
 
 
 model = FlatComplementDelta
