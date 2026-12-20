@@ -37,6 +37,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Flat-Complement-Delta](../../../docs/runs/2026-12-20-flat-complement-delta.md) uses Aligned's five controls to correct a scalar prediction along the part of the current displacement orthogonal to the new position.
 
+[Flat-TTT-MLP](../../../docs/runs/2026-12-20-flat-ttt-mlp.md) treats each token's second vector as the weights of 12 small predictors. Each sublayer reads the predicted displacement and updates the weights from the realized displacement.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
