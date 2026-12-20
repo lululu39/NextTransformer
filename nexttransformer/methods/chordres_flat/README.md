@@ -25,6 +25,10 @@ v′ = βv + γ∥ U∥ + γ⊥ U⊥
 
 Only the branch input is normalized at read time. After initialization, both stored states have unconstrained norms. The last FFN only writes h. For memory comparisons, keep the position update and read fixed and change the final line.
 
+## Memory experiments
+
+[Flat-PA](../../../docs/runs/2026-12-20-flat-pa.md) keeps the Flat read and position step. It replaces the learned memory write with a minimum-change projection that skips updates when the current direction is already covered.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
