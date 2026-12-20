@@ -14,7 +14,12 @@ KEY_REL_TOL_SQ = 1.e-12
 def delta_write(h, m, force, controls):
     """Solve the scalar prediction problem without forming the normalized key."""
     z, memory = force.to(controls.dtype), m.to(controls.dtype)
-    _, perp, par, beta, logit = controls.split(1, dim=-1)
+    # The original five rows stay in place. Extra rows are either the
+    # independent write logit or the remaining 15 retention logits.
+    _, perp, par, beta, logit = controls[..., :5].split(1, dim=-1)
+    if controls.size(-1) == 20:
+        beta = torch.cat((beta, controls[..., 5:].sigmoid()), -1)
+        beta = beta.unsqueeze(-1).expand(*beta.shape, h.size(-1) // 16).reshape_as(h)
     f = z * (z.square().mean(-1, keepdim=True) + FORCE_TAU**2).rsqrt()
     along = (f * memory).mean(-1, keepdim=True) / memory.square().mean(-1, keepdim=True).clamp_min(1.e-12)
     step = perp * f + ((par - perp) * along) * memory
@@ -27,7 +32,12 @@ def delta_write(h, m, force, controls):
     uu = u.square().sum(-1, keepdim=True)
     valid = uu > KEY_REL_TOL_SQ * step.square().sum(-1, keepdim=True)
     pred = (u * prior).sum(-1, keepdim=True) / torch.where(valid, uu, 1.)
-    gain = torch.where(valid, logit.sigmoid() * (1. - pred), 0.)
+    erase = logit.sigmoid()
+    if controls.size(-1) == 6:
+        gain = erase * (1. - pred) + (controls[..., 5:6].sigmoid() - erase)
+    else:
+        gain = erase * (1. - pred)
+    gain = torch.where(valid, gain, 0.)
     return hn.to(h.dtype), (prior + gain * u).to(m.dtype)
 
 

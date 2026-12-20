@@ -20,18 +20,25 @@ def _triple(a, b, c, d, e, f):
 
 @triton.jit
 def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
-           BLOCK: tl.constexpr, TAU2: tl.constexpr, TOL2: tl.constexpr, BWD: tl.constexpr):
+           K: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, TOL2: tl.constexpr, BWD: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
     idx = row.to(tl.int64) * D + lane
-    c = row * 5
+    c = row * K
     h = tl.load(H + idx, mask, 0.).to(tl.float32)
     m = tl.load(M + idx, mask, 0.).to(tl.float32)
     z = tl.load(Z + idx, mask, 0.).to(tl.float32)
     perp = tl.load(C + c + 1)
     diff = tl.load(C + c + 2) - perp
-    beta = tl.load(C + c + 3)
+    if K == 20:
+        # Flat Read already applied the sigmoid to row 3 (group zero).
+        group = lane // (D // 16)
+        slot = tl.where(group == 0, 3, 4 + group)
+        z_beta = tl.load(C + c + slot, mask, 0.)
+        beta = tl.where(group == 0, z_beta, tl.sigmoid(z_beta))
+    else:
+        beta = tl.load(C + c + 3)
     eta = tl.sigmoid(tl.load(C + c + 4))
 
     inv = tl.rsqrt(tl.sum(z * z, 0) / D + TAU2)
@@ -57,7 +64,11 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
     safe_u = tl.where(valid, uu, 1.)
     pred = ub / safe_u
     rate = tl.where(valid, eta, 0.)
-    gain = rate * (1. - pred)
+    if K == 6:
+        write = tl.sigmoid(tl.load(C + c + 5))
+        gain = tl.where(valid, rate * (1. - pred) + (write - eta), 0.)
+    else:
+        gain = rate * (1. - pred)
     if not BWD:
         tl.store(HN + idx, x, mask)
         tl.store(MN + idx, prior + gain * u, mask)
@@ -66,7 +77,16 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
         a = rate * (ug / safe_u)
         db = gm - a * u
         du = gain * gm - a * (prior - 2. * pred * u)
-        ux, bm = tl.reduce((du * x, db * m), 0, _pair)
+        if K == 20:
+            ux = tl.sum(du * x, 0)
+            # Pad only the local gate reduction. All dot products above
+            # still span D, in the same order as the original Delta.
+            part = lane % (BLOCK // 16)
+            pos = (lane // (BLOCK // 16)) * (D // 16) + part
+            vals = tl.gather(db * m, pos, axis=0)
+            bm = tl.sum(tl.reshape(tl.where(part < D // 16, vals, 0.), (16, BLOCK // 16)), 1)
+        else:
+            ux, bm = tl.reduce((du * x, db * m), 0, _pair)
         k = ux / safe_x
         dh = gh - r * du - k * (u - r * x)
         ds = dh + du - k * x
@@ -79,8 +99,18 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC, D: tl.constexpr,
         tl.store(DC + c, 0.)
         tl.store(DC + c + 1, sf - along * sm)
         tl.store(DC + c + 2, along * sm)
-        tl.store(DC + c + 3, bm)
-        tl.store(DC + c + 4, ug * gain * (1. - eta))
+        if K == 20:
+            g = tl.arange(0, 16)
+            slot_g = tl.where(g == 0, 3, 4 + g)
+            b = tl.sigmoid(tl.load(C + c + slot_g))
+            tl.store(DC + c + slot_g, tl.where(g == 0, bm, bm * b * (1. - b)))
+        else:
+            tl.store(DC + c + 3, bm)
+        if K == 6:
+            tl.store(DC + c + 4, -ug * pred * rate * (1. - eta))
+            tl.store(DC + c + 5, tl.where(valid, ug * write * (1. - write), 0.))
+        else:
+            tl.store(DC + c + 4, ug * gain * (1. - eta))
         tl.store(DH + idx, dh, mask)
         tl.store(DM + idx, dm, mask)
         tl.store(DZ + idx, inv * (df - f * (tl.sum(df * f, 0) / D)), mask)
@@ -91,9 +121,11 @@ class DeltaWrite(torch.autograd.Function):
     def forward(ctx, h, m, force, controls):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d = h.size(-1)
+        if controls.size(-1) not in (5, 6, 20) or (controls.size(-1) == 20 and d % 16):
+            raise ValueError("Invalid Delta control count or group width")
         hn, mn = torch.empty_like(h), torch.empty_like(m)
         _write[(h.numel() // d,)](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                                  d, triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, False,
+                                  d, controls.size(-1), triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, False,
                                   num_warps=WRITE_WARPS.get(d, 4))
         ctx.save_for_backward(h, m, force, controls)
         return hn, mn
@@ -104,6 +136,6 @@ class DeltaWrite(torch.autograd.Function):
         d = h.size(-1)
         dh, dm, dz, dc = (torch.empty_like(x) for x in (h, m, force, controls))
         _write[(h.numel() // d,)](h, m, force, controls, None, None, gh.contiguous(), gm.contiguous(),
-                                  dh, dm, dz, dc, d, triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, True,
+                                  dh, dm, dz, dc, d, controls.size(-1), triton.next_power_of_2(d), FORCE_TAU**2, KEY_REL_TOL_SQ, True,
                                   num_warps=WRITE_WARPS.get(d, 4))
         return dh, dm, dz, dc

@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "87aefb65ec32c2eeee3f19155ae2243883bb1259b7a350b372af6171faf1311e",
+    "method_source_hash": "b9b0927ff0dbcea11b306aeef499fabdd6971d685f18065d2c697dde60b7e6b2",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4683612558.481871,
     "relative_error": 0.00240010210023045,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/chord-flat-complement-delta/chordres_flat_complement_delta.json"
+    "cost_record": "../../evidence/costs/chord-flat-delta-gates/chordres_flat_complement_delta.json"
   }
 }
