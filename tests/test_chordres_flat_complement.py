@@ -10,7 +10,7 @@ from nexttransformer.methods.chordres_flat_complement.kernels import ComplementW
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
 
-def oracle(h, m, force, controls):
+def oracle(h, m, force, controls, increment_only=False):
     def split(x, axis):
         dot = (x * axis).sum(-1, True)
         length = axis.square().sum(-1, True).clamp_min(1.e-12 * axis.size(-1))
@@ -21,11 +21,12 @@ def oracle(h, m, force, controls):
     fp, ft = split(F.rms_norm(force, (h.size(-1),), eps=.05**2), m)
     step = par * fp + perp * ft
     up, ut = split(step, m)
-    candidate = beta * m + gp * up + gt * ut
+    increment = gp * up + gt * ut
+    target = increment if increment_only else beta * m + increment
     hn = h + step
     axis = F.normalize(hn, dim=-1)
-    radial = axis * (axis * candidate).sum(-1, True)
-    return hn, candidate - logit.sigmoid() * radial
+    radial = axis * (axis * target).sum(-1, True)
+    return hn, beta * m + increment - logit.sigmoid() * radial
 
 
 def test_projection():
@@ -45,8 +46,32 @@ def test_projection():
         assert torch.equal(hn, h) and torch.equal(mn, expected)
 
 
+def test_increment_preserves_history():
+    # The entire write is parallel to h_next. Only beta*m should survive.
+    h = torch.ones(3, 1536, device="cuda", dtype=torch.bfloat16)
+    m = 2 * h
+    c = torch.tensor([0., .2, .3, .25, .6, .7, torch.inf], device="cuda").repeat(3, 1)
+    for fn in (complement_write, ComplementWrite.apply):
+        old = m.clone().requires_grad_()
+        controls = c.clone().requires_grad_()
+        full_h, full_m = fn(h, old, h, controls)
+        hn, mn = fn(h, old, h, controls, True)
+        assert torch.equal(hn, full_h)
+        assert full_m.float().abs().max() < 1.e-5
+        assert torch.equal(mn, .25 * m)
+        dm, dc = torch.autograd.grad(mn.float().sum(), (old, controls))
+        assert torch.equal(dm, torch.full_like(m, .25))
+        torch.testing.assert_close(dc[:, 3], m.float().sum(-1))
+        # A zero increment leaves the retained memory intact at any lambda.
+        controls = c.clone()
+        controls[:, 6] = torch.tensor([-torch.inf, 0., torch.inf], device=h.device)
+        _, mn = fn(h, m, torch.zeros_like(h), controls, True)
+        assert torch.equal(mn, .25 * m)
+
+
+@pytest.mark.parametrize("increment_only", [False, True])
 @pytest.mark.parametrize("width", [128, 1536])
-def test_forward_backward(width):
+def test_forward_backward(width, increment_only):
     torch.manual_seed(29)
     h, m, z = [torch.randn(2, width, 87, device="cuda", dtype=torch.bfloat16).transpose(1, 2)
                for _ in range(3)]
@@ -58,11 +83,11 @@ def test_forward_backward(width):
     controls = torch.randn(2, 87, 7, device="cuda")
     inputs = tuple(x.requires_grad_() for x in (h, m, z, controls))
     ref = tuple(x.detach().double().requires_grad_() for x in inputs)
-    expected = oracle(*ref)
+    expected = oracle(*ref, increment_only)
     seeds = torch.randn_like(h), torch.randn_like(m)
     grads = torch.autograd.grad(expected, ref, tuple(x.double() for x in seeds))
     for write in (complement_write, ComplementWrite.apply):
-        actual = write(*inputs)
+        actual = write(*inputs, increment_only)
         got = torch.autograd.grad(actual, inputs, seeds)
         for a, b in zip(actual + got, expected + grads, strict=True):
             assert torch.isfinite(a).all()
@@ -71,11 +96,12 @@ def test_forward_backward(width):
     assert torch.equal(actual[0], baseline[0])
     with torch.no_grad():
         controls[..., 6] = -torch.inf
-        zero = ComplementWrite.apply(*inputs)
+        zero = ComplementWrite.apply(*inputs, increment_only)
         assert torch.equal(zero[1], baseline[1])
 
 
-def test_token_gate():
+@pytest.mark.parametrize("increment_only", [False, True])
+def test_token_gate(increment_only):
     torch.manual_seed(42)
     site = ComplementSite(1536, False).cuda()
     h, m, z = [torch.randn(1, 193, 1536, device="cuda", dtype=torch.bfloat16)
@@ -90,11 +116,12 @@ def test_token_gate():
     target = site.projection_bias + site.mix_scales[2] * target
     torch.testing.assert_close(c[..., 6], target, atol=2.e-6, rtol=1.e-5)
     assert c[..., 6].std() > 0
-    _, mn = ComplementWrite.apply(h, m, z, c)
+    _, mn = ComplementWrite.apply(h, m, z, c, increment_only)
     params = site.token_weight, site.projection_bias, site.mix_scales
     seed = torch.randn_like(mn)
     got = torch.autograd.grad(mn, params, seed)
-    _, expected = oracle(h.float(), m.float(), z.float(), torch.cat((c[..., :6].detach(), target[..., None]), -1))
+    reference = torch.cat((c[..., :6].detach(), target[..., None]), -1)
+    _, expected = oracle(h.float(), m.float(), z.float(), reference, increment_only)
     want = torch.autograd.grad(expected, params[:2], seed.float())
     assert got[0][-1].norm() > 0
     torch.testing.assert_close(got[0][-1], want[0][-1], atol=2.e-5, rtol=.003)

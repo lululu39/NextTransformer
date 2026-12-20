@@ -40,19 +40,28 @@ class ComplementSite(FlatSite):
         return norm(q.to(h.dtype)), controls
 
 
-def complement_write(h, m, force, controls):
+def complement_write(h, m, force, controls, increment_only=False):
     """Use Flat's FP32 position and memory before rounding either state."""
     dtype = controls.dtype
-    hn, candidate = flat_write(h.to(dtype), m.to(dtype), force, controls[..., :6])
+    # Zero only the retention term inside the projection, not the memory
+    # used as the axis for Flat's two directional splits.
+    coeffs = controls[..., :6]
+    if increment_only:
+        beta = coeffs[..., 3:4]
+        coeffs = torch.cat((coeffs[..., :3], torch.zeros_like(beta), coeffs[..., 4:]), -1)
+    hn, candidate = flat_write(h.to(dtype), m.to(dtype), force, coeffs)
     norm2 = hn.square().sum(-1, keepdim=True)
     overlap = (hn * candidate).sum(-1, keepdim=True)
     ratio = overlap / torch.where(norm2 > 0, norm2, 1.)
     mn = candidate - (controls[..., 6:7].sigmoid() * ratio) * hn
+    if increment_only:
+        mn = beta * m.to(dtype) + mn
     return hn.to(h.dtype), mn.to(m.dtype)
 
 
 class FlatComplement(SoftUpdateChord):
     site_class = ComplementSite
+    increment_only = False
 
     def _ordinary_hidden(self, idx):
         h, m = initial_state(self._embed_reference(idx), self.groups)
@@ -71,11 +80,12 @@ class FlatComplement(SoftUpdateChord):
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, m = write(h, m, force, controls)
+            h, m = write(h, m, force, controls, self.increment_only)
             q, controls = self.residual_maps[2 * i + 1](h, m)
-            update = last if i == depth - 1 else write
-            h, m = update(h, m, layer.mlp(q), controls)
-        return h, None
+            force = layer.mlp(q)
+            if i == depth - 1:
+                return last(h, m, force, controls)
+            h, m = write(h, m, force, controls, self.increment_only)
 
 
 model = FlatComplement

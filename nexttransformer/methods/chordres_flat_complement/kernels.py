@@ -14,7 +14,8 @@ def _pair(a, b, c, d):
 
 @triton.jit
 def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
-           D: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, BWD: tl.constexpr):
+           D: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, BWD: tl.constexpr,
+           INCREMENT_ONLY: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
@@ -39,9 +40,14 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
     step = perp * f + (gain * along) * m
     hn = h + step
     parallel = (tl.sum(step * m, 0) / D) / den
+    # Keep Flat's addition order so disabling projection recovers it bitwise.
     candidate = beta * m + gt * step + (diff * parallel) * m
+    if INCREMENT_ONLY:
+        target = gt * step + (diff * parallel) * m
+    else:
+        target = candidate
 
-    xx, mx = tl.reduce((hn * hn, candidate * hn), 0, _pair)
+    xx, mx = tl.reduce((hn * hn, target * hn), 0, _pair)
     safe = tl.where(xx > 0., xx, 1.)
     r = mx / safe
     if not BWD:
@@ -53,16 +59,23 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
         # Adjoint through both arguments of the projection onto hn.
         gx = tl.sum(gm * hn, 0)
         k = gx / safe
-        dh = gh - lam * (r * gm + k * (candidate - 2. * r * hn))
+        dh = gh - lam * (r * gm + k * (target - 2. * r * hn))
         dv = gm - (lam * k) * hn
         tl.store(DC + c + 6, -r * gx * lam * (1. - lam))
 
         axis = tl.where(m2 >= 1.e-12, 2. * m, 0.)
-        vm = tl.sum(dv * m, 0)
+        if INCREMENT_ONLY:
+            # The retained beta*m bypasses the projector in both directions.
+            vm, db = tl.reduce((dv * m, gm * m), 0, _pair)
+            dm = beta * gm + (diff * parallel) * dv
+        else:
+            vm = tl.sum(dv * m, 0)
+            db = vm
+            dm = (beta + diff * parallel) * dv
         coeff = diff * (vm / D) / den
         ds = dh + gt * dv + coeff * m
-        dm = (beta + diff * parallel) * dv + coeff * (step - parallel * axis)
-        tl.store(DC + c + 3, vm)
+        dm += coeff * (step - parallel * axis)
+        tl.store(DC + c + 3, db)
         tl.store(DC + c + 4, tl.sum(dv * (parallel * m), 0))
         tl.store(DC + c + 5, tl.sum(dv * (step - parallel * m), 0))
 
@@ -79,13 +92,14 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
 
 class ComplementWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, force, controls):
+    def forward(ctx, h, m, force, controls, increment_only=False):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d = h.size(-1)
         hn, mn = torch.empty_like(h), torch.empty_like(m)
         _write[(h.numel() // d,)](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                                  d, triton.next_power_of_2(d), FORCE_TAU**2, False,
+                                  d, triton.next_power_of_2(d), FORCE_TAU**2, False, increment_only,
                                   num_warps=WRITE_WARPS.get(d, 4))
+        ctx.increment_only = increment_only
         ctx.save_for_backward(h, m, force, controls)
         return hn, mn
 
@@ -95,6 +109,6 @@ class ComplementWrite(torch.autograd.Function):
         d = h.size(-1)
         dh, dm, dz, dc = (torch.empty_like(x) for x in (h, m, force, controls))
         _write[(h.numel() // d,)](h, m, force, controls, None, None, gh.contiguous(), gm.contiguous(),
-                                  dh, dm, dz, dc, d, triton.next_power_of_2(d), FORCE_TAU**2, True,
+                                  dh, dm, dz, dc, d, triton.next_power_of_2(d), FORCE_TAU**2, True, ctx.increment_only,
                                   num_warps=WRITE_WARPS.get(d, 4))
-        return dh, dm, dz, dc
+        return (dh, dm, dz, dc, None)[:len(ctx.needs_input_grad)]
