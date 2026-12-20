@@ -2,7 +2,7 @@
 
 [Reference](../../nexttransformer/methods/chordres_flat_kalman_iso/__init__.py) · [Fused Triton forward and backward](../../nexttransformer/methods/chordres_flat_kalman_iso/kernels.py) · [Tests](../../tests/test_chordres_flat_kalman.py) · [Cost audit](../../evidence/costs/chord-flat-kalman/summary.json)
 
-Implemented and checked at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114). No training runs were submitted or queued.
+Implemented and checked at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114). The isotropic run was subsequently queued. The diagonal model has only been checked.
 
 ## Recurrence
 
@@ -36,3 +36,9 @@ Bytes cover the extra state carried from one sublayer to the next, excluding h a
 - The independent FP64 oracle uses an unnormalized observation and a precision update. Maximum relative L2 error was below 0.00169 and minimum cosine exceeded 0.9999985 for the sampled width-1,536 forward and gradient tensors.
 - Checks covered a concentrated key, a uniformly distributed key, missing observations, gradient flow from a later mean through the prior variance, and 45 consecutive synthetic nonzero writes. Variances stayed positive.
 - Shared weights and initial logits matched Delta. Each model completed a variable-length CORE-22 check with up to 32 examples per task at context 2,048, followed by an eight-rank FSDP synthetic forward and backward at 256 tokens per rank. All 395 trainable tensors received finite gradients.
+
+## Isotropic 2K comparison
+
+At 20:49 Beijing time on 20 December 2026, the controller was armed behind [Flat-Delta-Group16](2026-12-20-flat-delta-gates.md). Only the D+1 plugin is scheduled. The controller checks a separate three-step real-data smoke run before starting `dense-Flat-Kalman-Iso-2k-seed42` from scratch at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114).
+
+The ClimbMix manifest, tokenizer, uv.lock, seed 42, BF16, attention and MLP initialization, optimizer and schedule match [Flat-Complement-Delta](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/3faa35a7). Eight H100s each accumulate eight microbatches of eight sequences at context 2,048 for 1,048,576 tokens per update. Keep the 40-step warmup and original 46,875-step schedule. The segment evaluates BPB every 250 steps and saves a resumable checkpoint at 2,000 updates (2,097,152,000 tokens). The first full CORE milestone lies beyond this segment.
