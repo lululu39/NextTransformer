@@ -9,6 +9,13 @@ from nexttransformer.models.backbone import norm
 
 
 class FlatSite(ChordSite):
+    single_read_norm = False
+
+    def _branch_input(self, raw, dtype):
+        # Older runs apply backbone RMSNorm again after rounding the lookahead.
+        q = unit_rms(raw).to(dtype)
+        return q if self.single_read_norm else norm(q)
+
     def forward(self, h, v):
         bias = [self.mu, self.steps]
         scales = [self.mix_scales[:1], self.mix_scales[1:2].expand(2)]
@@ -19,7 +26,7 @@ class FlatSite(ChordSite):
         bias = torch.cat(bias)
         if h.is_cuda and h.dtype == torch.bfloat16:
             from nexttransformer.methods.chordres_flat.kernels import Read
-            return Read.apply(h, v, weight, bias)
+            return Read.apply(h, v, weight, bias, self.single_read_norm)
         x = h.to(weight.dtype)
         inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
         z = F.linear(x, weight) * inv + bias
@@ -28,8 +35,8 @@ class FlatSite(ChordSite):
         if self.beta is not None:
             controls.extend((z[..., 3:4].sigmoid(), z[..., 4:6]))
         # Only normalize the branch input. The unit-sphere shortcut is invalid here.
-        q = unit_rms(x + mu * v.to(z.dtype))
-        return norm(q.to(h.dtype)), torch.cat(controls, -1)
+        q = self._branch_input(x + mu * v.to(z.dtype), h.dtype)
+        return q, torch.cat(controls, -1)
 
 
 def flat_write(h, v, force, controls):

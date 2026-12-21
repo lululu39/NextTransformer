@@ -16,7 +16,7 @@ class GroupRead(Read):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.single_norm, num_warps=1)
 
         # Flat's two-limb tensor-core reduction handles up to 16 controls.
         # Each tile carries the same inverse RMS in its final column.
@@ -30,4 +30,4 @@ class GroupRead(Read):
             _gate_partials[(triton.cdiv(d, 64), splits)](h, packed, pw, pb, rows, d, width, 256, 32, 64)
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
-        return dh, dm, torch.cat(parts), torch.cat(biases)
+        return (dh, dm, torch.cat(parts), torch.cat(biases), None)[:len(ctx.needs_input_grad)]

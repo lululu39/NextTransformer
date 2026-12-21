@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_group16_single_norm",
+  "family": "residual",
+  "title": "Group16 Delta with unnormalized branch outputs and one lookahead RMS normalization",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

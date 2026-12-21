@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "eaccdfe9071a543b143ad28e6651f5e1f9c9f9633b9f1ec0e7ad65e63e643cdd",
+    "method_source_hash": "c52b56ec80cc9d5f063ebef6a7ccf1f39bc5dea4dfe47d9198716666b1f3a5d5",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4693989268.851309,
     "relative_error": 0.004620955213913369,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/chord-flat-group16-norm-dual/chordres_flat_group16_dual.json"
+    "cost_record": "../../evidence/costs/chord-flat-group16-single-norm/chordres_flat_group16_dual.json"
   }
 }

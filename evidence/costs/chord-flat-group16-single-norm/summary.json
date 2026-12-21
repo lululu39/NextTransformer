@@ -1,0 +1,228 @@
+{
+  "created_at": "2026-12-21T09:36:58.298543+00:00",
+  "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
+  "formula_version": "reference-aten-math-v2",
+  "torch": "2.9.1+cu128",
+  "rows": [
+    {
+      "method": "chordres_flat",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356230306,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4682639720.669381,
+      "relative_error": 0.002191892580251986,
+      "elapsed_seconds": 8.836421123007312
+    },
+    {
+      "method": "chordres_flat_aligned",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356161141,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4682851833.481871,
+      "relative_error": 0.00223728956863245,
+      "elapsed_seconds": 7.980719250044785
+    },
+    {
+      "method": "chordres_flat_complement",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356299471,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4684369296.856892,
+      "relative_error": 0.002562061402993532,
+      "elapsed_seconds": 9.666915106005035
+    },
+    {
+      "method": "chordres_flat_complement_delta",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356161141,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4683612558.481871,
+      "relative_error": 0.00240010210023045,
+      "elapsed_seconds": 7.38335920101963
+    },
+    {
+      "method": "chordres_flat_complement_group16",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357336946,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4691014722.663798,
+      "relative_error": 0.003984334365192188,
+      "elapsed_seconds": 9.818763762013987
+    },
+    {
+      "method": "chordres_flat_complement_increment",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356299471,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4684781439.856892,
+      "relative_error": 0.0026502694219363576,
+      "elapsed_seconds": 9.512426920002326
+    },
+    {
+      "method": "chordres_flat_delta_erase",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356230306,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4684028494.668952,
+      "relative_error": 0.0024891219478782034,
+      "elapsed_seconds": 7.609558091964573
+    },
+    {
+      "method": "chordres_flat_delta_feedback",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356161141,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4685755233.481871,
+      "relative_error": 0.002858683507626747,
+      "elapsed_seconds": 7.452795261982828
+    },
+    {
+      "method": "chordres_flat_delta_group16",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357198616,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4689845076.288091,
+      "relative_error": 0.003734003315859935,
+      "elapsed_seconds": 7.6294011359568685
+    },
+    {
+      "method": "chordres_flat_delta_group16_h0",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357198616,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4689865048.288091,
+      "relative_error": 0.003738277780194643,
+      "elapsed_seconds": 8.070567821967416
+    },
+    {
+      "method": "chordres_flat_delta_group16_raw",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357198616,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4688393421.288091,
+      "relative_error": 0.003423315977390873,
+      "elapsed_seconds": 7.887393001001328
+    },
+    {
+      "method": "chordres_flat_group16_add",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357198616,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4689153426.288091,
+      "relative_error": 0.003585974412537718,
+      "elapsed_seconds": 7.277570544043556
+    },
+    {
+      "method": "chordres_flat_group16_dual",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357406111,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4693989268.851309,
+      "relative_error": 0.004620955213913369,
+      "elapsed_seconds": 10.392329892027192
+    },
+    {
+      "method": "chordres_flat_group16_no_softnorm",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357198616,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4689067673.288091,
+      "relative_error": 0.003567621311190816,
+      "elapsed_seconds": 7.879573916899972
+    },
+    {
+      "method": "chordres_flat_group16_sd",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359410456,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4703205146.257356,
+      "relative_error": 0.006593363549875164,
+      "elapsed_seconds": 9.004600379033946
+    },
+    {
+      "method": "chordres_flat_group16_single_norm",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1357198616,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4688290273.288091,
+      "relative_error": 0.00340123994859054,
+      "elapsed_seconds": 8.360951186041348
+    },
+    {
+      "method": "chordres_flat_kalman_diag",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356230306,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4687248175.668952,
+      "relative_error": 0.0031782072474906276,
+      "elapsed_seconds": 7.907766829943284
+    },
+    {
+      "method": "chordres_flat_kalman_iso",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356230306,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4684582791.668952,
+      "relative_error": 0.0026077541708591223,
+      "elapsed_seconds": 8.41539523692336
+    },
+    {
+      "method": "chordres_flat_pa",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356022766,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4681189750.106549,
+      "relative_error": 0.0018815657498243432,
+      "elapsed_seconds": 6.687663284013979
+    },
+    {
+      "method": "chordres_flat_ttt_mlp",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1356161141,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4706316092.481871,
+      "relative_error": 0.00725917712308255,
+      "elapsed_seconds": 8.669859698042274
+    }
+  ]
+}

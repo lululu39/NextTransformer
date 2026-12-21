@@ -11,7 +11,7 @@ from nexttransformer.methods.chordres_update_soft_force.read_kernels import _gat
 
 @triton.jit
 def _read(H, V, W, B, Q, C, DQ, DC, DH, DV, DZ, D: tl.constexpr, K: tl.constexpr,
-          BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr):
+          BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, SINGLE_NORM: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -37,14 +37,20 @@ def _read(H, V, W, B, Q, C, DQ, DC, DH, DV, DZ, D: tl.constexpr, K: tl.constexpr
     r2 = tl.sum(raw * raw, 0) / D
     ri = tl.rsqrt(tl.maximum(r2, 1e-12))
     unit = raw * ri
-    q = unit.to(tl.bfloat16).to(tl.float32)
-    scale = 1.0 / tl.sqrt(tl.sum(q * q, 0) / D + 1.1920928955078125e-7)
-    n = q * scale
+    if SINGLE_NORM:
+        n = unit
+    else:
+        q = unit.to(tl.bfloat16).to(tl.float32)
+        scale = 1.0 / tl.sqrt(tl.sum(q * q, 0) / D + 1.1920928955078125e-7)
+        n = q * scale
     if not BWD:
         tl.store(Q + idx, n, lane < D)
     else:
         dy = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
-        dq = ((dy - n * (tl.sum(dy * n, 0) / D)) * scale).to(tl.bfloat16).to(tl.float32)
+        if SINGLE_NORM:
+            dq = dy
+        else:
+            dq = ((dy - n * (tl.sum(dy * n, 0) / D)) * scale).to(tl.bfloat16).to(tl.float32)
         dh = ri * (dq - tl.where(r2 >= 1e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
         tl.store(DV + idx, mu * dh, lane < D)
         dmu = tl.sum(v * dh, 0)
@@ -68,14 +74,15 @@ def _read(H, V, W, B, Q, C, DQ, DC, DH, DV, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, weight, bias):
+    def forward(ctx, h, v, weight, bias, single_norm=False):
+        ctx.single_norm = single_norm
         h = h.contiguous()
         v = v.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, v, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, single_norm, num_warps=1)
         ctx.save_for_backward(h, v, weight, c)
         return q, c
 
@@ -88,12 +95,12 @@ class Read(torch.autograd.Function):
         dv = torch.empty_like(v)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, v, weight, None, None, c, dq.contiguous(), dc.contiguous(), dh, dv, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.single_norm, num_warps=1)
         splits = triton.cdiv(rows, 256)
         pw = weight.new_empty((splits, k, d))
         pb = weight.new_empty((splits, k))
         _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, rows, d, k, 256, 32, 64)
-        return dh, dv, pw.sum(0), pb.sum(0)
+        return (dh, dv, pw.sum(0), pb.sum(0), None)[:len(ctx.needs_input_grad)]
 
 
 @triton.jit
