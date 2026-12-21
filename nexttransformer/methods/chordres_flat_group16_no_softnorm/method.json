@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_group16_no_softnorm",
+  "family": "residual",
+  "title": "Group16 Delta with unnormalized branch outputs",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

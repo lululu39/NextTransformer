@@ -3,6 +3,7 @@ import torch
 import triton
 import triton.language as tl
 
+from nexttransformer.methods.chordres_flat_complement_delta import KEY_REL_TOL_SQ
 from nexttransformer.methods.chordres_update_soft_force import FORCE_TAU
 from nexttransformer.methods.chordres_update_soft_force.kernels import WRITE_WARPS
 
@@ -15,7 +16,7 @@ def _pair(a, b, c, d):
 @triton.jit
 def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
            D: tl.constexpr, K: tl.constexpr, BLOCK: tl.constexpr, TAU2: tl.constexpr, BWD: tl.constexpr,
-           INCREMENT_ONLY: tl.constexpr):
+           INCREMENT_ONLY: tl.constexpr, TOL2: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
@@ -26,7 +27,7 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
     z = tl.load(Z + idx, mask, 0.).to(tl.float32)
     perp = tl.load(C + c + 1)
     gain = tl.load(C + c + 2) - perp
-    if K == 22:
+    if K >= 22:
         # Row 3 is already sigmoid-transformed by Flat Read.
         g = tl.arange(0, 16)
         slots = tl.where(g == 0, 3, 6 + g)
@@ -58,9 +59,23 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
     xx, mx = tl.reduce((hn * hn, target * hn), 0, _pair)
     safe = tl.where(xx > 0., xx, 1.)
     r = mx / safe
+    if K == 23:
+        eta = tl.sigmoid(tl.load(C + c + 22))
+        sx, ss = tl.reduce((step * hn, step * step), 0, _pair)
+        radial = sx / safe
+        u = step - radial * hn
+        error = step - candidate
+        uu, ue = tl.reduce((u * u, u * error), 0, _pair)
+        valid = uu > TOL2 * ss
+        safe_u = tl.where(valid, uu, 1.)
+        rate = tl.where(valid, eta, 0.)
+        correction = rate * (ue / safe_u)
     if not BWD:
         tl.store(HN + idx, hn, mask)
-        tl.store(MN + idx, candidate - (lam * r) * hn, mask)
+        updated = candidate - (lam * r) * hn
+        if K == 23:
+            updated += correction * u
+        tl.store(MN + idx, updated, mask)
     else:
         gh = tl.load(GH + idx, mask, 0.).to(tl.float32)
         gm = tl.load(GM + idx, mask, 0.).to(tl.float32)
@@ -70,6 +85,17 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
         dh = gh - lam * (r * gm + k * (target - 2. * r * hn))
         dv = gm - (lam * k) * hn
         tl.store(DC + c + 6, -r * gx * lam * (1. - lam))
+
+        if K == 23:
+            # Differentiate both arguments of Proj_u(step - candidate).
+            gu = tl.sum(gm * u, 0)
+            de = (rate * (gu / safe_u)) * u
+            du = correction * gm + (rate * (gu / safe_u)) * (error - 2. * (ue / safe_u) * u)
+            dv -= de
+            ux = tl.sum(du * hn, 0) / safe
+            dh -= radial * du + ux * (u - radial * hn)
+            direct = de + du - ux * hn
+            tl.store(DC + c + 22, gu * correction * (1. - eta))
 
         axis = tl.where(m2 >= 1.e-12, 2. * m, 0.)
         if INCREMENT_ONLY:
@@ -82,8 +108,10 @@ def _write(H, M, Z, C, HN, MN, GH, GM, DH, DM, DZ, DC,
             dm = (beta + diff * parallel) * dv
         coeff = diff * (vm / D) / den
         ds = dh + gt * dv + coeff * m
+        if K == 23:
+            ds += direct
         dm += coeff * (step - parallel * axis)
-        if K == 22:
+        if K >= 22:
             # Only the retention gradients reduce locally. Both splits and
             # the soft projection above still use the full width.
             part = lane % (BLOCK // 16)
@@ -113,11 +141,11 @@ class ComplementWrite(torch.autograd.Function):
     def forward(ctx, h, m, force, controls, increment_only=False):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d, k = h.size(-1), controls.size(-1)
-        if k not in (7, 22) or (k == 22 and (d % 16 or increment_only)):
+        if k not in (7, 22, 23) or (k >= 22 and (d % 16 or increment_only)):
             raise ValueError("Expected scalar Complement or 16 equal groups with full projection")
         hn, mn = torch.empty_like(h), torch.empty_like(m)
         _write[(h.numel() // d,)](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), FORCE_TAU**2, False, increment_only,
+                                  d, k, triton.next_power_of_2(d), FORCE_TAU**2, False, increment_only, KEY_REL_TOL_SQ,
                                   num_warps=WRITE_WARPS.get(d, 4))
         ctx.increment_only = increment_only
         ctx.save_for_backward(h, m, force, controls)
@@ -130,6 +158,6 @@ class ComplementWrite(torch.autograd.Function):
         dh, dm, dz, dc = (torch.empty_like(x) for x in (h, m, force, controls))
         _write[(h.numel() // d,)](h, m, force, controls, None, None, gh.contiguous(), gm.contiguous(),
                                   dh, dm, dz, dc, d, controls.size(-1), triton.next_power_of_2(d),
-                                  FORCE_TAU**2, True, ctx.increment_only,
+                                  FORCE_TAU**2, True, ctx.increment_only, KEY_REL_TOL_SQ,
                                   num_warps=WRITE_WARPS.get(d, 4))
         return (dh, dm, dz, dc, None)[:len(ctx.needs_input_grad)]

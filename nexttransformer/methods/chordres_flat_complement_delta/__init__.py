@@ -11,19 +11,24 @@ from nexttransformer.methods.chordres_update_soft_force import (
 KEY_REL_TOL_SQ = 1.e-12
 
 
-def delta_write(h, m, force, controls, feedback=False, raw_step=False):
+def delta_write(h, m, force, controls, feedback=False, raw_step=False, softnorm=True):
     """Solve the scalar prediction problem without forming the normalized key."""
     z, memory = force.to(controls.dtype), m.to(controls.dtype)
-    # The original five rows stay in place. Extra rows are either the
-    # independent write logit or the remaining 15 retention logits.
-    _, perp, par, beta, logit = controls[..., :5].split(1, dim=-1)
-    if controls.size(-1) == 20:
-        beta = torch.cat((beta, controls[..., 5:].sigmoid()), -1)
-        beta = beta.unsqueeze(-1).expand(*beta.shape, h.size(-1) // 16).reshape_as(h)
-    f = z * (z.square().mean(-1, keepdim=True) + FORCE_TAU**2).rsqrt()
+    if controls.size(-1) == 3:
+        _, perp, par = controls.split(1, dim=-1)
+    else:
+        # The original five rows stay in place. Extra rows are either the
+        # independent write logit or the remaining 15 retention logits.
+        _, perp, par, beta, logit = controls[..., :5].split(1, dim=-1)
+        if controls.size(-1) == 20:
+            beta = torch.cat((beta, controls[..., 5:].sigmoid()), -1)
+            beta = beta.unsqueeze(-1).expand(*beta.shape, h.size(-1) // 16).reshape_as(h)
+    f = z * (z.square().mean(-1, keepdim=True) + FORCE_TAU**2).rsqrt() if softnorm else z
     along = (f * memory).mean(-1, keepdim=True) / memory.square().mean(-1, keepdim=True).clamp_min(1.e-12)
     step = perp * f + ((par - perp) * along) * memory
     hn = h.to(step.dtype) + step
+    if controls.size(-1) == 3:
+        return hn.to(h.dtype), None
     if raw_step:
         u = step
     else:
@@ -57,6 +62,7 @@ class FlatComplementDelta(SoftUpdateChord):
     copy_position = False
     feedback = False
     raw_step = False
+    softnorm = True
 
     def _ordinary_hidden(self, idx):
         x = self._embed_reference(idx)
@@ -80,12 +86,14 @@ class FlatComplementDelta(SoftUpdateChord):
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, m = write(h, m, force, controls, self.feedback, self.raw_step)
+            h, m = write(h, m, force, controls, self.feedback, self.raw_step, self.softnorm)
             q, controls = self.residual_maps[2 * i + 1](h, m)
             force = layer.mlp(q)
             if i == depth - 1:
-                return last(h, m, force, controls)
-            h, m = write(h, m, force, controls, self.feedback, self.raw_step)
+                if self.softnorm:
+                    return last(h, m, force, controls)
+                return write(h, m, force, controls, False, False, False)
+            h, m = write(h, m, force, controls, self.feedback, self.raw_step, self.softnorm)
 
 
 model = FlatComplementDelta
