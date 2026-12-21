@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_single_norm_local",
+  "family": "residual",
+  "title": "SingleNorm Delta with group-local retention predictors",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_single_norm_h0",
+  "family": "residual",
+  "title": "SingleNorm Delta with position-initialized memory",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
