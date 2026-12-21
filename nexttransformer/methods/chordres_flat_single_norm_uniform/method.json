@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_single_norm_uniform",
+  "family": "residual",
+  "title": "SingleNorm Delta with 16 uniformly spaced initial retention rates",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
