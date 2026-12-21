@@ -49,6 +49,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Group16-Add and Group16-SD](../../../docs/runs/2026-12-21-group16-add-sd.md) isolate the prediction subtraction and test whether the retention gates benefit from directly observing memory and displacement.
 
+[Group16-Raw](../../../docs/runs/2026-12-21-group16-raw-step.md) uses the full position step to form the Delta key and target while preserving the 16 retention gates.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
