@@ -31,6 +31,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Flat-Complement](../../../docs/runs/2026-12-20-flat-complement.md) retains all six Flat controls and uses a seventh token-dependent scalar to remove a fraction of the candidate memory parallel to the new position.
 
+[Complement-Group16](../../../docs/runs/2026-12-21-complement-group16.md) gives 16 channel groups independent retention gates before projecting the whole memory candidate.
+
 [Flat-Complement-Increment](../../../docs/runs/2026-12-20-flat-complement-increment.md) applies that projection only to the new write. The retained memory passes through with its original β decay.
 
 [Flat-Aligned](../../../docs/runs/2026-12-20-flat-aligned.md) first retains a fraction of the old memory. It corrects the difference between this prior and the current displacement only in directions orthogonal to the branch input.
