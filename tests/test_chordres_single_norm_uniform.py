@@ -12,7 +12,7 @@ def test_uniform_retention():
     control = BiasSite(1536, False).cuda()
     h = torch.randn(1, 19, 1536, device="cuda", dtype=torch.bfloat16)
     m = torch.randn_like(h)
-    rates = torch.linspace(.2, .8, 16, device=h.device)
+    rates = torch.linspace(.1, .9, 16, device=h.device)
     for _ in range(2):
         q, c = site(h, m)
         ref_q, ref = control(h, m)

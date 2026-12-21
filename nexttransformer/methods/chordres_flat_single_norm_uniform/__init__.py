@@ -7,7 +7,7 @@ from nexttransformer.methods.chordres_flat_group16_single_norm import (
     FlatGroup16SingleNorm, SingleNormSite, frozen as frozen,
 )
 
-INITIAL_RETENTIONS = tuple(.2 + .6 * i / 15 for i in range(16))
+INITIAL_RETENTIONS = tuple(.1 + .8 * i / 15 for i in range(16))
 
 
 class UniformSite(SingleNormSite):
