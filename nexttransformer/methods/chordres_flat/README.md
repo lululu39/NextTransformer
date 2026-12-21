@@ -53,6 +53,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [MemRes-D-NoSoftNorm and MemRes-CD](../../../docs/runs/2026-12-21-group16-norm-dual.md) test raw branch outputs and a memory update that corrects the same candidate along two orthogonal directions.
 
+[MemRes-D-SingleNorm](../../../docs/runs/2026-12-21-group16-single-read.md) keeps the raw branch output and removes the second normalization of the rounded lookahead.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
