@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_group16_sd",
+  "family": "residual",
+  "title": "Flat Delta Group16 with state-dependent retention",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
