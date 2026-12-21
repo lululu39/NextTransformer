@@ -11,7 +11,7 @@ from nexttransformer.methods.chordres_flat_delta_group16 import GroupSite
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
 
-def oracle(h, m, z, c):
+def oracle(h, m, z, c, raw_step=False):
     _, perp, par, beta, eta = c[..., :5].split(1, dim=-1)
     erase = eta.sigmoid()
     if c.size(-1) == 20:
@@ -24,14 +24,14 @@ def oracle(h, m, z, c):
     fp = axis * (axis * f).sum(-1, True)
     step = par * fp + perp * (f - fp)
     pos = F.normalize(h + step, dim=-1)
-    u = step - pos * (step * pos).sum(-1, True)
+    u = step if raw_step else step - pos * (step * pos).sum(-1, True)
     v = u.norm(dim=-1, keepdim=True)
     k = torch.where(v > 1.e-6 * step.norm(dim=-1, keepdim=True), F.normalize(u, dim=-1), 0.)
     prior = beta * m
     return h + step, prior + (write * v - erase * (k * prior).sum(-1, True)) * k
 
 
-def compare(width, count):
+def compare(width, count, raw_step=False):
     h, m, z = [torch.randn(2, width, 73, device="cuda", dtype=torch.bfloat16).transpose(1, 2)
                for _ in range(3)]
     m[:, :8].zero_()
@@ -42,11 +42,11 @@ def compare(width, count):
     c[..., 3].sigmoid_()
     inputs = tuple(x.requires_grad_() for x in (h, m, z, c))
     ref = tuple(x.detach().double().requires_grad_() for x in inputs)
-    want = oracle(*ref)
+    want = oracle(*ref, raw_step)
     seeds = torch.randn_like(h), torch.randn_like(m)
     exact = torch.autograd.grad(want, ref, tuple(x.double() for x in seeds))
     for fn in (delta_write, DeltaWrite.apply):
-        out = fn(*inputs)
+        out = fn(*inputs, False, raw_step)
         grads = torch.autograd.grad(out, inputs, seeds)
         stats = []
         for i, (a, b) in enumerate(zip(out + grads, want + exact, strict=True)):
@@ -117,3 +117,28 @@ def test_gate_rows(cls):
     rows = grads[0][3:]
     assert torch.all(rows.norm(dim=-1) > 0)
     assert torch.all((rows - exact[0][3:]).norm(dim=-1) < .01 * exact[0][3:].norm(dim=-1))
+
+
+@pytest.mark.parametrize("width", [128, 1536])
+def test_raw_step(width):
+    torch.manual_seed(42)
+    compare(width, 20, raw_step=True)
+
+
+def test_raw_step_retains_collinear_observation():
+    # For U parallel to h_next, only the raw variant observes a nonzero key.
+    h = torch.ones(3, 1536, dtype=torch.bfloat16, device="cuda")
+    z, m = h.clone(), torch.zeros_like(h)
+    m[1] = 4
+    m[2] = 2
+    z[2] = 0
+    c = torch.zeros(3, 20, device=h.device)
+    c[:, 1:3] = (1. + .05**2)**.5
+    c[:, 3] = .5
+    for fn in (delta_write, DeltaWrite.apply):
+        x, baseline = fn(h, m, z, c)
+        xn, raw = fn(h, m, z, c, False, True)
+        assert torch.equal(xn, x)
+        assert torch.equal(baseline, .5 * m)
+        # Halfway from the retained value to one, or decay only on zero step.
+        assert torch.equal(raw, h * h.new_tensor([.5, 1.5, 1.])[:, None])

@@ -11,7 +11,7 @@ from nexttransformer.methods.chordres_update_soft_force import (
 KEY_REL_TOL_SQ = 1.e-12
 
 
-def delta_write(h, m, force, controls, feedback=False):
+def delta_write(h, m, force, controls, feedback=False, raw_step=False):
     """Solve the scalar prediction problem without forming the normalized key."""
     z, memory = force.to(controls.dtype), m.to(controls.dtype)
     # The original five rows stay in place. Extra rows are either the
@@ -24,13 +24,16 @@ def delta_write(h, m, force, controls, feedback=False):
     along = (f * memory).mean(-1, keepdim=True) / memory.square().mean(-1, keepdim=True).clamp_min(1.e-12)
     step = perp * f + ((par - perp) * along) * memory
     hn = h.to(step.dtype) + step
-    xx = hn.square().sum(-1, keepdim=True)
-    u = step - ((step * hn).sum(-1, keepdim=True) / torch.where(xx > 0, xx, 1.)) * hn
+    if raw_step:
+        u = step
+    else:
+        xx = hn.square().sum(-1, keepdim=True)
+        u = step - ((step * hn).sum(-1, keepdim=True) / torch.where(xx > 0, xx, 1.)) * hn
 
     # (||u|| - <u/||u||, prior>) u/||u|| = (1 - <u, prior>/<u, u>) u
     prior = beta * memory
     uu = u.square().sum(-1, keepdim=True)
-    valid = uu > KEY_REL_TOL_SQ * step.square().sum(-1, keepdim=True)
+    valid = uu > 0 if raw_step else uu > KEY_REL_TOL_SQ * step.square().sum(-1, keepdim=True)
     if feedback:
         energy = prior.square()
         metric = 1. / (1. + energy / (energy.mean(-1, keepdim=True) + 1.e-12))
@@ -53,6 +56,7 @@ class FlatComplementDelta(SoftUpdateChord):
     site_class = AlignedSite
     copy_position = False
     feedback = False
+    raw_step = False
 
     def _ordinary_hidden(self, idx):
         x = self._embed_reference(idx)
@@ -76,12 +80,12 @@ class FlatComplementDelta(SoftUpdateChord):
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, m = write(h, m, force, controls, self.feedback)
+            h, m = write(h, m, force, controls, self.feedback, self.raw_step)
             q, controls = self.residual_maps[2 * i + 1](h, m)
             force = layer.mlp(q)
             if i == depth - 1:
                 return last(h, m, force, controls)
-            h, m = write(h, m, force, controls, self.feedback)
+            h, m = write(h, m, force, controls, self.feedback, self.raw_step)
 
 
 model = FlatComplementDelta
