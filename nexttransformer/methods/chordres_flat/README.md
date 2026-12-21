@@ -55,6 +55,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [MemRes-D-SingleNorm](../../../docs/runs/2026-12-21-group16-single-read.md) keeps the raw branch output and removes the second normalization of the rounded lookahead.
 
+[Local-G16, Bias-G16 and H0-G16](../../../docs/runs/2026-12-21-single-norm-variants.md) separately vary the scope of each retention predictor, its initial bias and the initial memory on the SingleNorm baseline.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
