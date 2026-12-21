@@ -11,10 +11,16 @@ from nexttransformer.models.backbone import norm
 
 
 class ComplementSite(FlatSite):
+    retention_groups = 1
+
     def __init__(self, width, terminal):
         super().__init__(width, terminal)
         if not terminal:
-            self.token_weight = nn.Parameter(torch.zeros(7, width))
+            if width % self.retention_groups:
+                raise ValueError("Expected equal-sized memory groups")
+            if self.retention_groups > 1:
+                self.beta = nn.Parameter(torch.zeros(self.retention_groups))
+            self.token_weight = nn.Parameter(torch.zeros(6 + self.retention_groups, width))
             self.projection_bias = nn.Parameter(torch.zeros(1))
 
     @torch.no_grad()
@@ -26,12 +32,20 @@ class ComplementSite(FlatSite):
     def forward(self, h, m):
         if self.beta is None:
             return super().forward(h, m)
-        # Row 7 carries the logit. The fused write applies its sigmoid.
-        scales = torch.cat((self.mix_scales[:1], self.mix_scales[1:2].expand(2), self.mix_scales[2:].expand(4)))
+        # Preserve the original seven rows. Append the other retention logits.
+        scales = torch.cat((self.mix_scales[:1], self.mix_scales[1:2].expand(2),
+                            self.mix_scales[2:].expand(3 + self.retention_groups)))
         weight = self.token_weight * scales[:, None]
-        bias = torch.cat((self.mu, self.steps, self.beta, self.velocity_gains, self.projection_bias))
+        first = self.beta if self.retention_groups == 1 else self.beta[:1]
+        parts = (self.mu, self.steps, first, self.velocity_gains, self.projection_bias)
+        if self.retention_groups > 1:
+            parts += (self.beta[1:],)
+        bias = torch.cat(parts)
         if h.is_cuda and h.dtype == torch.bfloat16:
             from nexttransformer.methods.chordres_flat.kernels import Read
+            if self.retention_groups > 1:
+                from nexttransformer.methods.chordres_flat_delta_group16.kernels import GroupRead
+                return GroupRead.apply(h, m, weight, bias)
             return Read.apply(h, m, weight, bias)
         x = h.to(weight.dtype)
         z = F.linear(x, weight) * (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt() + bias
@@ -46,10 +60,17 @@ def complement_write(h, m, force, controls, increment_only=False):
     # Zero only the retention term inside the projection, not the memory
     # used as the axis for Flat's two directional splits.
     coeffs = controls[..., :6]
-    if increment_only:
+    grouped = controls.size(-1) == 22
+    if grouped and increment_only:
+        raise ValueError("Group16 projects the full memory candidate")
+    if increment_only or grouped:
         beta = coeffs[..., 3:4]
         coeffs = torch.cat((coeffs[..., :3], torch.zeros_like(beta), coeffs[..., 4:]), -1)
     hn, candidate = flat_write(h.to(dtype), m.to(dtype), force, coeffs)
+    if grouped:
+        rates = torch.cat((beta, controls[..., 7:].sigmoid()), -1)
+        prior = (m.to(dtype).unflatten(-1, (16, -1)) * rates.unsqueeze(-1)).flatten(-2)
+        candidate = prior + candidate
     norm2 = hn.square().sum(-1, keepdim=True)
     overlap = (hn * candidate).sum(-1, keepdim=True)
     ratio = overlap / torch.where(norm2 > 0, norm2, 1.)

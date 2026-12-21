@@ -6,6 +6,7 @@ from torch.nn import functional as F
 from nexttransformer.methods.chordres_flat.kernels import Write
 from nexttransformer.methods.chordres_flat_complement import ComplementSite, complement_write
 from nexttransformer.methods.chordres_flat_complement.kernels import ComplementWrite
+from nexttransformer.methods.chordres_flat_complement_group16 import GroupComplementSite
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
@@ -17,7 +18,10 @@ def oracle(h, m, force, controls, increment_only=False):
         parallel = dot / length * axis
         return parallel, x - parallel
 
-    _, perp, par, beta, gp, gt, logit = controls.split(1, dim=-1)
+    _, perp, par, beta, gp, gt, logit = controls[..., :7].split(1, dim=-1)
+    if controls.size(-1) == 22:
+        rates = torch.cat((beta, controls[..., 7:].sigmoid()), -1)
+        beta = rates.repeat_interleave(h.size(-1) // 16, dim=-1)
     fp, ft = split(F.rms_norm(force, (h.size(-1),), eps=.05**2), m)
     step = par * fp + perp * ft
     up, ut = split(step, m)
@@ -128,3 +132,88 @@ def test_token_gate(increment_only):
     torch.testing.assert_close(got[1], want[1], atol=2.e-5, rtol=.003)
     _, last = ComplementSite(1536, True).cuda()(h, m)
     assert last.size(-1) == 3
+
+
+@pytest.mark.parametrize("width", [128, 1536])
+def test_grouped_write(width):
+    torch.manual_seed(16)
+    h, m, z = [torch.randn(2, width, 91, device="cuda", dtype=torch.bfloat16).transpose(1, 2)
+               for _ in range(3)]
+    m[:, :5].zero_()
+    z[:, 3:12].zero_()
+    h[:, 7:15].zero_()
+    c = torch.randn(2, 91, 22, device=h.device)
+    c[..., 3].sigmoid_()
+    c[:, 15:19, 6] = -torch.inf
+    c[:, 19:24, 6] = torch.inf
+    inputs = tuple(x.requires_grad_() for x in (h, m, z, c))
+    ref = tuple(x.detach().double().requires_grad_() for x in inputs)
+    expected = oracle(*ref)
+    seeds = torch.randn_like(h), torch.randn_like(m)
+    exact = torch.autograd.grad(expected, ref, tuple(x.double() for x in seeds))
+    for write in (complement_write, ComplementWrite.apply):
+        actual = write(*inputs)
+        grads = torch.autograd.grad(actual, inputs, seeds)
+        for a, b in zip(actual + grads, expected + exact, strict=True):
+            assert torch.isfinite(a).all()
+            assert (a.double() - b).norm() < .01 * b.norm() + 1.e-6
+
+
+def test_grouped_retention():
+    # Vary only the retained memory. A single global projection must remove
+    # the mean along h, even though each group has a different rate.
+    h = torch.ones(2, 1536, device="cuda", dtype=torch.bfloat16)
+    c = torch.zeros(2, 22, device=h.device)
+    c[:, 3] = .25
+    c[:, 7:] = torch.linspace(-3., 3., 15, device=h.device)
+    c[:, 6] = c.new_tensor([-torch.inf, torch.inf])
+    rates = torch.cat((c[:, 3:4], c[:, 7:].sigmoid()), -1)
+    expected = rates.repeat_interleave(96, -1)
+    expected[1] -= expected[1].mean()
+    for write in (complement_write, ComplementWrite.apply):
+        _, mn = write(h, h, torch.zeros_like(h), c)
+        assert torch.equal(mn, expected.bfloat16())
+
+
+def test_grouped_read_and_gradient():
+    torch.manual_seed(41)
+    base, site = ComplementSite(1536, False).cuda(), GroupComplementSite(1536, False).cuda()
+    h, m, z = [torch.randn(1, 385, 1536, device="cuda", dtype=torch.bfloat16) for _ in range(3)]
+    _, init = site(h, m)
+    assert torch.all(init[..., 3] == .5) and not init[..., 6:].count_nonzero()
+    with torch.no_grad():
+        base.token_weight.normal_(std=.02)
+        base.beta.fill_(.2)
+        for key, value in base.named_parameters():
+            param = dict(site.named_parameters())[key]
+            param[:len(value)].copy_(value)
+        site.beta[1:].copy_(base.beta.expand(15))
+        site.token_weight[7:].copy_(base.token_weight[3].expand(15, -1))
+    q, scalar = base(h, m)
+    qs, grouped = site(h, m)
+    assert torch.equal(q, qs) and torch.equal(scalar, grouped[..., :7])
+    a = ComplementWrite.apply(h, m, z, scalar)
+    b = ComplementWrite.apply(h, m, z, grouped)
+    assert all(torch.equal(v, w) for v, w in zip(a, b, strict=True))
+    with torch.no_grad():
+        site.beta.normal_(std=.3)
+        site.token_weight.normal_(std=.025)
+    _, controls = site(h, m)
+    out = ComplementWrite.apply(h, m, z, controls)
+    seeds = torch.randn_like(h), torch.randn_like(m)
+    params = site.token_weight, site.beta, site.projection_bias, site.velocity_gains, site.mix_scales
+    actual = torch.autograd.grad(out, params, seeds)
+    # Independently rebuild every control from the entire position.
+    raw = F.linear(F.rms_norm(h.float(), (1536,), eps=1.e-6), site.token_weight)
+    steps = F.softplus(raw[..., 1:3] * site.mix_scales[1] + site.steps)
+    logits = torch.cat((raw[..., 3:4], raw[..., 7:]), -1) * site.mix_scales[2] + site.beta
+    gains = raw[..., 4:6] * site.mix_scales[2] + site.velocity_gains
+    projection = raw[..., 6:7] * site.mix_scales[2] + site.projection_bias
+    ref = torch.cat((raw[..., :1], steps, logits[..., :1].sigmoid(), gains, projection, logits[..., 1:]), -1)
+    expected = oracle(h.float(), m.float(), z.float(), ref)
+    exact = torch.autograd.grad(expected, params, tuple(v.float() for v in seeds))
+    for v, w in zip(actual, exact, strict=True):
+        assert (v - w).norm() < .01 * w.norm() + 1.e-5
+    assert torch.all(actual[0][3:].norm(dim=-1) > 0)
+    assert torch.all((actual[0] - exact[0]).norm(dim=-1) < .01 * exact[0].norm(dim=-1) + 1.e-5)
+    assert not hasattr(GroupComplementSite(1536, True), "projection_bias")
