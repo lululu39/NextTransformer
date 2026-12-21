@@ -45,6 +45,8 @@ Only the branch input is normalized at read time. After initialization, both sto
 
 [Flat Kalman Delta](../../../docs/runs/2026-12-20-flat-kalman.md) estimates the correction gain from a predicted variance. The isotropic and diagonal plugins use one and D variance entries per token respectively.
 
+[Group16-Add and Group16-SD](../../../docs/runs/2026-12-21-group16-add-sd.md) isolate the prediction subtraction and test whether the retention gates benefit from directly observing memory and displacement.
+
 ## Experiment archive
 
 The tag [`archive/chord-experiments-20261220`](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b) preserves the pre-cleanup tree, including [method plugins](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/nexttransformer/methods), [configs](https://github.com/lululu39/NextTransformer/tree/8659882dce9f1e296f8e328167523a7d51bf8d4b/configs/residual), tests and dependency lock. To inspect that tree from a clone without switching the current checkout, use a separate worktree.
