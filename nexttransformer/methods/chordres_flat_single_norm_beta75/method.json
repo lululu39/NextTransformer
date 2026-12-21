@@ -1,0 +1,12 @@
+{
+  "name": "chordres_flat_single_norm_beta75",
+  "family": "residual",
+  "title": "Full-channel MemRes-D SingleNorm with all 16 retention gates initialized at 0.75",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

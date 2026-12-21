@@ -2,17 +2,27 @@
 import pytest
 import torch
 
+from nexttransformer.methods.chordres_flat_group16_single_norm import SingleNormSite
+from nexttransformer.methods.chordres_flat_single_norm_beta75 import Beta75Site
 from nexttransformer.methods.chordres_flat_single_norm_bias import BiasSite
 from nexttransformer.methods.chordres_flat_single_norm_uniform import UniformSite
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_uniform_retention():
-    site = UniformSite(1536, False).cuda()
-    control = BiasSite(1536, False).cuda()
+    check_retention(UniformSite, BiasSite, torch.linspace(.1, .9, 16, device="cuda"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_beta75_retention():
+    check_retention(Beta75Site, SingleNormSite, torch.full((16,), .75, device="cuda"))
+
+
+def check_retention(candidate, baseline, rates):
+    site = candidate(1536, False).cuda()
+    control = baseline(1536, False).cuda()
     h = torch.randn(1, 19, 1536, device="cuda", dtype=torch.bfloat16)
     m = torch.randn_like(h)
-    rates = torch.linspace(.1, .9, 16, device=h.device)
     for _ in range(2):
         q, c = site(h, m)
         ref_q, ref = control(h, m)
@@ -29,4 +39,4 @@ def test_uniform_retention():
         with torch.no_grad():
             site.write_bias.fill_(1.)
         site.reset_parameters()
-    assert not hasattr(UniformSite(1536, True), "write_bias")
+    assert not hasattr(candidate(1536, True), "write_bias")
