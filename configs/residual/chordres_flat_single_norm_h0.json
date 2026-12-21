@@ -93,6 +93,6 @@
     "flops_per_token": 4688310245.288091,
     "relative_error": 0.003405514412925248,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/chord-flat-single-norm-variants/chordres_flat_single_norm_h0.json"
+    "cost_record": "../../evidence/costs/chord-flat-single-norm-verified/chordres_flat_single_norm_h0.json"
   }
 }
