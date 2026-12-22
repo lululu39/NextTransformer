@@ -31,3 +31,9 @@ The three-step real-data smoke check confirmed all 398 parameter tensors were id
 At 12:23 Beijing time on 22 December 2026 the same run was queued to resume from its complete step-2,000 checkpoint. Keep the original code revision, optimizer, RNG, all eight packing cursors, W&B ID and training schedule. Preserve the 2K checkpoint separately from rolling checkpoints. The continuation adds 2,000 updates for a cumulative 4,194,304,000 tokens. Validate every 250 updates, save the full state after the step-4,000 validation and stop. The first scheduled CORE milestone remains 8,000.
 
 The matched [control with post-smear normalization](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/48fa1366) reached 0.785992 BPB at step 4,000.
+
+## Continuation to 8,000 updates
+
+At 13:09 Beijing time on 22 December 2026, the [same run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/5f81ee61) was queued to resume after the 4K checkpoint passes verification. Keep a separate copy of the 4K prefix. Resume at step 4,001 with the original optimizer and RNG state, all eight data cursors, the same source revision and the native 46,875-step schedule. Keep BPB validation every 250 updates and the 500-step rolling checkpoint interval. At step 8,000 (8,388,608,000 total input tokens), complete validation and full CORE-22 at context 2,048, then save and verify the resumable checkpoint.
+
+The [matched control](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/48fa1366) reached 0.773647 validation BPB and 0.224438 CORE at step 8,000.
