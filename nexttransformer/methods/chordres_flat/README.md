@@ -10,6 +10,8 @@ Use Flat as the baseline for experiments on how a token updates its memory acros
 
 The [fixed-recursive Dense and MoE ports](../../../docs/runs/2026-12-05-chord-ports.md) of Chord and MH-Chord remain available.
 
+For new full-channel G16 experiments, see [MemRes-D](../memres_d/README.md) for the direct post-smear initialization and its two retention presets.
+
 ## Flat update
 
 Each attention or FFN reads its own six token-dependent controls from h. Split the normalized branch output f and the position update U along the incoming memory v. With zero v, both parallel components are zero.
