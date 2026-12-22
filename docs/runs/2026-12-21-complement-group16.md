@@ -1,6 +1,6 @@
 # Complement with grouped retention
 
-[Plugin](../../nexttransformer/methods/chordres_flat_complement_group16/) · [Configuration](../../configs/residual/chordres_flat_complement_group16.json) · [Fused write](../../nexttransformer/methods/chordres_flat_complement/kernels.py) · [Tests](../../tests/test_chordres_flat_complement.py) · [Cost audit](../../evidence/costs/chord-flat-complement-group16/chordres_flat_complement_group16.json)
+[Plugin](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_group16) · [Configuration](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_complement_group16.json) · [Fused write](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_complement.py) · [Cost audit](../../evidence/costs/chord-flat-complement-group16/chordres_flat_complement_group16.json)
 
 ## Comparison
 

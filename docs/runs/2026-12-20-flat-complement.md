@@ -1,6 +1,6 @@
 # Flat with complementary memory
 
-[Configuration](../../configs/residual/chordres_flat_complement.json) · [Reference](../../nexttransformer/methods/chordres_flat_complement/__init__.py) · [Fused write](../../nexttransformer/methods/chordres_flat_complement/kernels.py) · [Tests](../../tests/test_chordres_flat_complement.py)
+[Configuration](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_complement.json) · [Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/__init__.py) · [Fused write](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_complement.py)
 
 ## Experiment
 

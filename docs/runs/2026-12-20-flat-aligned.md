@@ -1,6 +1,6 @@
 # Flat-Aligned · Read-aligned memory correction
 
-[Configuration](../../configs/residual/chordres_flat_aligned.json) · [Reference](../../nexttransformer/methods/chordres_flat_aligned/__init__.py) · [Triton](../../nexttransformer/methods/chordres_flat_aligned/kernels.py) · [Tests](../../tests/test_chordres_flat_aligned.py)
+[Configuration](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_aligned.json) · [Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_aligned/__init__.py) · [Triton](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_aligned/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_aligned.py)
 
 ## Local update
 

@@ -1,6 +1,6 @@
 # MemRes-D post-smear normalization control at 2K
 
-[Direct state configuration](../../configs/residual/memres_d_beta75.json) · [Model](../../nexttransformer/methods/memres_d/__init__.py) · [Initialization](../../nexttransformer/methods/memres_d_beta75/__init__.py) · [Tests](../../tests/test_memres_d.py) · [Cost](../../evidence/costs/memres-d/summary.json)
+[Direct state configuration](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/memres_d_beta75.json) · [Model](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/memres_d/__init__.py) · [Initialization](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/memres_d_beta75/__init__.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_memres_d.py) · [Cost](../../evidence/costs/memres-d/summary.json)
 
 This fresh trial isolates the effect of the extra normalization on the initial residual state. Compare to the first 2,000 steps of [48fa1366](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/48fa1366) using exactly the same training recipe, full-channel G16 controls and sigmoid initialization. All 16 independently learned retention rates start at 0.75. The shared Delta rate starts at 0.5.
 

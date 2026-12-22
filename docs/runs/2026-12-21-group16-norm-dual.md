@@ -4,7 +4,7 @@ Two independent Dense comparisons at [8d7e171](https://github.com/lululu39/NextT
 
 ## MemRes-D without SoftNorm
 
-[Config](../../configs/residual/chordres_flat_group16_no_softnorm.json) · [Reference](../../nexttransformer/methods/chordres_flat_complement_delta/__init__.py) · [Triton](../../nexttransformer/methods/chordres_flat_complement_delta/kernels.py)
+[Config](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_group16_no_softnorm.json) · [Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/__init__.py) · [Triton](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/kernels.py)
 
 Start from [Delta-Group16](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/31be0805) at 0.808046 validation BPB after 2K. For each attention and FFN including the terminal FFN, use the unscaled branch output F = z in place of z / sqrt(mean(z²) + 0.05²). This preserves the input normalization, complementary observation u, scalar prediction-error correction, and zero-initialized branch output projections. At z = 0 the force Jacobian becomes I instead of 20I. The LR and position gains are unchanged.
 
@@ -12,7 +12,7 @@ This control differs from [Group16-Raw](https://wandb.ai/yibozhong657-none/nextt
 
 ## MemRes-CD
 
-[Config](../../configs/residual/chordres_flat_group16_dual.json) · [Reference](../../nexttransformer/methods/chordres_flat_complement/__init__.py) · [Triton](../../nexttransformer/methods/chordres_flat_complement/kernels.py)
+[Config](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_group16_dual.json) · [Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/__init__.py) · [Triton](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/kernels.py)
 
 Starting from [Complement-Group16](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/98d07756) at 0.808065 BPB, retain SoftNorm and both directional memory gains. The two learned corrections use the same candidate c. The new η logit uses a zero-initialized full-width projection and bias, and shares the memory modulation scale. Both λ and η start at 0.5.
 
@@ -25,7 +25,7 @@ Only the Delta correction is skipped if ‖u‖ ≤ 10⁻⁶ ‖U‖. The two pr
 
 ## Verification and schedule
 
-[Tests](../../tests/test_chordres_flat_norm_dual.py) · [Cost audit](../../evidence/costs/chord-flat-group16-norm-dual/summary.json)
+[Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_norm_dual.py) · [Cost audit](../../evidence/costs/chord-flat-group16-norm-dual/summary.json)
 
 | Model | Parameters | Training FLOPs above Dense | Auxiliary parameters |
 |---|---:|---:|---:|

@@ -1,12 +1,12 @@
 # Initial memory and state-dependent Delta writes
 
-[Implementation](../../nexttransformer/methods/chordres_flat_complement_delta/__init__.py) · [Triton](../../nexttransformer/methods/chordres_flat_complement_delta/kernels.py) · [Tests](../../tests/test_chordres_flat_delta_feedback.py) · [Cost audit](../../evidence/costs/chord-flat-delta-feedback/summary.json)
+[Implementation](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/__init__.py) · [Triton](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_delta_feedback.py) · [Cost audit](../../evidence/costs/chord-flat-delta-feedback/summary.json)
 
 ## Two independent ablations
 
-[Group16-h0](../../configs/residual/chordres_flat_delta_group16_h0.json) changes only the initial state of [Group16](2026-12-20-flat-delta-gates.md). The position and memory initially share the normalized post-smear embedding, including its gradient. Each subsequent sublayer produces its own position and memory tensors. There is no extra projection, lookup table or learned scale. All 16 retention gates still start at 0.5 and the Delta edit uses a single full-width key.
+[Group16-h0](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_delta_group16_h0.json) changes only the initial state of [Group16](2026-12-20-flat-delta-gates.md). The position and memory initially share the normalized post-smear embedding, including its gradient. Each subsequent sublayer produces its own position and memory tensors. There is no extra projection, lookup table or learned scale. All 16 retention gates still start at 0.5 and the Delta edit uses a single full-width key.
 
-[State-dependent Delta](../../configs/residual/chordres_flat_delta_feedback.json) starts from [the five-control Delta](2026-12-20-flat-complement-delta.md), with zero initial memory and one retention gate. Let b be the retained memory and u the component of the realized displacement orthogonal to the new position. Each coordinate of b sets the relative cost of editing that coordinate.
+[State-dependent Delta](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_delta_feedback.json) starts from [the five-control Delta](2026-12-20-flat-complement-delta.md), with zero initial memory and one retention gate. Let b be the retained memory and u the component of the realized displacement orthogonal to the new position. Each coordinate of b sets the relative cost of editing that coordinate.
 
     b = βm
     k = u / ‖u‖                     v = ‖u‖

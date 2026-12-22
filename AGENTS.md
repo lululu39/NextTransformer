@@ -26,12 +26,15 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 - Select candidates with training loss or the dev split (`shard_06541.parquet`). The validation shard and CORE-22
   are reserved for the formal run.
 
-## Flat and Chord research on this fork
+## Dense residual research on this fork
 
-- Use [six-control Flat](configs/residual/chordres_flat.json) as the baseline for
-  depth-memory research. Keep its zero initial memory, lookahead, Soft Force
-  and position update fixed when comparing memory writes. See the
-  [method guide and archive](nexttransformer/methods/chordres_flat/README.md).
+- The default for new Dense memory runs is [MemRes-D](configs/residual/memres_d_beta75.json).
+  Start h at the smear output and memory at zero. Retain the single normalized
+  lookahead, raw branch force, direction-dependent steps, full-channel G16
+  sigmoid gates initialized at 0.75 and global Delta write initialized at 0.5.
+  See the [method and archive](nexttransformer/methods/memres_d_beta75/README.md).
+- [Flat](configs/residual/chordres_flat.json), Chord and MH-Chord remain
+  comparison baselines. Preserve the pinned method and revision for resumes.
 - Default new Chord runs to simple tangent projection (project-only). Keep
   the position on the unit-RMS sphere and project the velocity update to the
   tangent plane at the new position. Use ambient velocity for named ablations.

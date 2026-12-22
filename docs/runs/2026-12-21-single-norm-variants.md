@@ -1,24 +1,24 @@
 # Three independent MemRes-D SingleNorm comparisons
 
-[SingleNorm control](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e8023da3) · [Tests](../../tests/test_chordres_single_norm_variants.py) · [Cost audits](../../evidence/costs/chord-flat-single-norm-verified/summary.json) · [Training revision](https://github.com/lululu39/NextTransformer/tree/bf27e2779588ceb61ecb643d5a18d84d12fd3c3e)
+[SingleNorm control](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/e8023da3) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_single_norm_variants.py) · [Cost audits](../../evidence/costs/chord-flat-single-norm-verified/summary.json) · [Training revision](https://github.com/lululu39/NextTransformer/tree/bf27e2779588ceb61ecb643d5a18d84d12fd3c3e)
 
 Each run changes one part of [SingleNorm](2026-12-21-group16-single-read.md). All keep the unnormalized branch output, one normalized lookahead, both position gains, the complementary displacement and the full-width Delta correction. The last FFN uses the original three-control read and position-only write.
 
 | Order | Model | Change from SingleNorm | Parameters | Training FLOPs vs Dense |
 |---|---|---|---:|---:|
-| 1 | [Local-G16](../../configs/residual/chordres_flat_single_norm_local.json) | Each retention gate sees its 96 input channels | 1,356,161,816 | +0.2188% |
-| 2 | [Bias-G16](../../configs/residual/chordres_flat_single_norm_bias.json) | Initialize the full-input gates at four retention rates | 1,357,198,616 | +0.3401% |
-| 3 | [H0-G16](../../configs/residual/chordres_flat_single_norm_h0.json) | Start memory at the normalized post-smear position | 1,357,198,616 | +0.3406% |
+| 1 | [Local-G16](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_single_norm_local.json) | Each retention gate sees its 96 input channels | 1,356,161,816 | +0.2188% |
+| 2 | [Bias-G16](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_single_norm_bias.json) | Initialize the full-input gates at four retention rates | 1,357,198,616 | +0.3401% |
+| 3 | [H0-G16](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_single_norm_h0.json) | Start memory at the normalized post-smear position | 1,357,198,616 | +0.3406% |
 
 ## Details
 
-[Local](../../nexttransformer/methods/chordres_flat_single_norm_local/) uses the following map independently on each contiguous group g. The normalization denominator is local so changing a different group cannot affect this gate.
+[Local](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_single_norm_local) uses the following map independently on each contiguous group g. The normalization denominator is local so changing a different group cannot affect this gate.
 
     β_g = sigmoid(b_g + s_m dot(w_g, h_g) / sqrt(mean(h_g²) + 10⁻⁶))
 
-The other four dynamic controls use the full position. The [Triton read](../../nexttransformer/methods/chordres_flat_single_norm_local/kernels.py) packs all 16 disjoint weight segments into one D-wide row. It returns the same 20 controls and reuses the existing full-width write. The packed weight-gradient reduction uses two BF16 limbs and FP32 accumulation. Each of the 45 memory writes saves 15D weights, for a total reduction of 1,036,800. Local has 351,248 auxiliary parameters.
+The other four dynamic controls use the full position. The [Triton read](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_single_norm_local/kernels.py) packs all 16 disjoint weight segments into one D-wide row. It returns the same 20 controls and reuses the existing full-width write. The packed weight-gradient reduction uses two BF16 limbs and FP32 accumulation. Each of the 45 memory writes saves 15D weights, for a total reduction of 1,036,800. Local has 351,248 auxiliary parameters.
 
-[Bias](../../nexttransformer/methods/chordres_flat_single_norm_bias/) sets the learnable initial retention logits to logit(0.2), logit(0.4), logit(0.6) and logit(0.8) on four consecutive groups each. The injection logit stays at zero. [H0](../../nexttransformer/methods/chordres_flat_single_norm_h0/) shares the initial representation and its gradient between position and memory. Both keep all 16 full-width retention projections. Local and Bias use zero initial memory. Local and H0 start all retention rates at 0.5.
+[Bias](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_single_norm_bias) sets the learnable initial retention logits to logit(0.2), logit(0.4), logit(0.6) and logit(0.8) on four consecutive groups each. The injection logit stays at zero. [H0](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_single_norm_h0) shares the initial representation and its gradient between position and memory. Both keep all 16 full-width retention projections. Local and Bias use zero initial memory. Local and H0 start all retention rates at 0.5.
 
 ## Verification
 

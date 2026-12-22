@@ -34,7 +34,7 @@ recurrent depth, sparse and linear attention, residual-stream variants and hybri
 49.152B tokens, at the same theoretical training FLOPs per token, and evaluates them at the same checkpoints. Every
 result is an audited, file-backed record, and AI agents can research new architectures under the very same rules.
 
-**Flat and Chord research on this fork** · [Dense baselines, kernels and experiment archive](nexttransformer/methods/chordres_flat/README.md)
+**Default Dense residual on this fork** · [MemRes-D, G16 with initial retention 0.75](nexttransformer/methods/memres_d_beta75/README.md) · [Flat and Chord baselines](nexttransformer/methods/chordres_flat/README.md)
 
 ## News
 

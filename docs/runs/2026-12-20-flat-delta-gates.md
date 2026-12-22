@@ -13,7 +13,7 @@ If ‖u‖ ≤ 10⁻⁶ ‖U‖, retain b without a directional edit. Only the f
 
 ## Independent erase and write
 
-[Flat-Delta-Erase](../../configs/residual/chordres_flat_delta_erase.json) replaces the single update rate with two scalar rates. The decay β remains scalar. This isolates the effect of sharing the two decisions in the original update.
+[Flat-Delta-Erase](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_delta_erase.json) replaces the single update rate with two scalar rates. The decay β remains scalar. This isolates the effect of sharing the two decisions in the original update.
 
     m′ = b + (η_write v − η_erase dot(k,b)) k
 
@@ -21,13 +21,13 @@ Both logits start at zero. The kernel evaluates the original gain plus the diffe
 
 ## Grouped retention
 
-[Flat-Delta-Group16](../../configs/residual/chordres_flat_delta_group16.json) replaces β with 16 independent retention rates. The edit still uses one shared η.
+[Flat-Delta-Group16](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_delta_group16.json) replaces β with 16 independent retention rates. The edit still uses one shared η.
 
     b_g = β_g m_g                 for 16 contiguous groups of 96 channels
     b = concatenate(b_1, …, b_16)
     m′ = b + η (v − dot(k,b)) k
 
-Every rate sees the full h. There is one key, one dot product against the retained memory and one correction across all 1,536 channels. The 20 control rows keep the original five rows in place and append 15 retention logits. The [backward pass](../../nexttransformer/methods/chordres_flat_delta_group16/kernels.py) splits the 20 rows into 16 and four for Flat's two-limb gradient reduction. The [fused write](../../nexttransformer/methods/chordres_flat_complement_delta/kernels.py) computes per-group retention gradients while preserving the global reduction order.
+Every rate sees the full h. There is one key, one dot product against the retained memory and one correction across all 1,536 channels. The 20 control rows keep the original five rows in place and append 15 retention logits. The [backward pass](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_delta_group16/kernels.py) splits the 20 rows into 16 and four for Flat's two-limb gradient reduction. The [fused write](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/kernels.py) computes per-group retention gradients while preserving the global reduction order.
 
 ## Cost and verification
 
@@ -39,7 +39,7 @@ Every rate sees the full h. There is one key, one dot product against the retain
 
 [Theoretical audits](../../evidence/costs/chord-flat-delta-gates/summary.json) use 23 layers, width 1,536 and FFN 6,144. Timing covers one residual read and write at 8 × 2,048 × 1,536. These are medians of eight rank medians over 31 interleaved CUDA Graph replays on shared H100s. Attention, FFN and the optimizer are excluded.
 
-[Tests](../../tests/test_chordres_flat_delta_gates.py) checked the independent gate limits, all 16 retention groups, initialization and projection gradients. The shared kernel's original Delta path matched the archived forward and backward bitwise. With gates initialized to 0.5 both variants matched the control's residual outputs bitwise on paired inputs. At width 1,536 the largest relative L2 error against the independent FP64 oracle was below 0.00169 and the smallest cosine exceeded 0.9999985. Each model matched the control's shared weights and initial logits. Each passed the capped CORE-22 check (up to 32 examples per task) followed by an eight-rank FSDP forward and backward with finite gradients for all 395 trainable tensors.
+[Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_delta_gates.py) checked the independent gate limits, all 16 retention groups, initialization and projection gradients. The shared kernel's original Delta path matched the archived forward and backward bitwise. With gates initialized to 0.5 both variants matched the control's residual outputs bitwise on paired inputs. At width 1,536 the largest relative L2 error against the independent FP64 oracle was below 0.00169 and the smallest cosine exceeded 0.9999985. Each model matched the control's shared weights and initial logits. Each passed the capped CORE-22 check (up to 32 examples per task) followed by an eight-rank FSDP forward and backward with finite gradients for all 395 trainable tensors.
 
 ## Queue
 

@@ -1,6 +1,6 @@
 # Group16 Delta with the full displacement
 
-[Plugin](../../nexttransformer/methods/chordres_flat_delta_group16_raw/) · [Reference](../../nexttransformer/methods/chordres_flat_complement_delta/__init__.py) · [Triton](../../nexttransformer/methods/chordres_flat_complement_delta/kernels.py) · [Tests](../../tests/test_chordres_flat_delta_gates.py) · [Cost](../../evidence/costs/chord-flat-group16-raw-step/chordres_flat_delta_group16_raw.json)
+[Plugin](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_delta_group16_raw) · [Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/__init__.py) · [Triton](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_delta/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_delta_gates.py) · [Cost](../../evidence/costs/chord-flat-group16-raw-step/chordres_flat_delta_group16_raw.json)
 
 ## Paired comparison
 

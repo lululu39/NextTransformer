@@ -1,6 +1,6 @@
 # Flat and Chord research
 
-Use Flat as the baseline for experiments on how a token updates its memory across depth. The three maintained Dense methods share the same backbone, Soft Force and fixed zero initial velocity. Each carries two D-dimensional vectors per token.
+Use [MemRes-D](../memres_d_beta75/README.md) for new Dense memory experiments. These three comparison baselines share the same backbone, Soft Force and fixed zero initial velocity. Each carries two D-dimensional vectors per token.
 
 | Method | Configuration | Implementation | Run |
 |---|---|---|---|
@@ -9,8 +9,6 @@ Use Flat as the baseline for experiments on how a token updates its memory acros
 | MH-Chord | [chordres_channel_groups4_beta_ladder](../../../configs/residual/chordres_channel_groups4_beta_ladder.json) | [Four heads with group-local reads](../chordres_channel_groups4_beta_ladder/) | [58c270d6](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/58c270d6) |
 
 The [fixed-recursive Dense and MoE ports](../../../docs/runs/2026-12-05-chord-ports.md) of Chord and MH-Chord remain available.
-
-For new full-channel G16 experiments, see [MemRes-D](../memres_d/README.md) for the direct post-smear initialization and its two retention presets.
 
 ## Flat update
 
@@ -27,7 +25,9 @@ v′ = βv + γ∥ U∥ + γ⊥ U⊥
 
 Only the branch input is normalized at read time. After initialization, both stored states have unconstrained norms. The last FFN only writes h. For memory comparisons, keep the position update and read fixed and change the final line.
 
-## Memory experiments
+## Archived memory experiments
+
+The [December 22 archive](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2) contains the earlier memory plugins, configurations and tests. The reports below link to the original implementations.
 
 [Flat-PA](../../../docs/runs/2026-12-20-flat-pa.md) keeps the Flat read and position step. It replaces the learned memory write with a minimum-change projection that skips updates when the current direction is already covered.
 

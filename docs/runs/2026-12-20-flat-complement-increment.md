@@ -1,6 +1,6 @@
 # Flat-Complement-Increment
 
-[Config](../../configs/residual/chordres_flat_complement_increment.json) · [Method](../../nexttransformer/methods/chordres_flat_complement_increment/__init__.py) · [Shared reference](../../nexttransformer/methods/chordres_flat_complement/__init__.py) · [Triton](../../nexttransformer/methods/chordres_flat_complement/kernels.py) · [Tests](../../tests/test_chordres_flat_complement.py)
+[Config](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_complement_increment.json) · [Method](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement_increment/__init__.py) · [Shared reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/__init__.py) · [Triton](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_complement/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_complement.py)
 
 ## What the comparison tests
 

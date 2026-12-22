@@ -1,6 +1,6 @@
 # Flat-TTT-MLP
 
-[Configuration](../../configs/residual/chordres_flat_ttt_mlp.json) · [Reference](../../nexttransformer/methods/chordres_flat_ttt_mlp/__init__.py) · [CUDA](../../nexttransformer/methods/chordres_flat_ttt_mlp/kernels.py) · [Tests](../../tests/test_chordres_flat_ttt_mlp.py)
+[Configuration](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_ttt_mlp.json) · [Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_ttt_mlp/__init__.py) · [CUDA](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_ttt_mlp/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_ttt_mlp.py)
 
 ## Token-local prediction
 

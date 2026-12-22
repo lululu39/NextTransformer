@@ -1,6 +1,6 @@
 # Kalman Delta across depth
 
-[Reference](../../nexttransformer/methods/chordres_flat_kalman_iso/__init__.py) · [Fused Triton forward and backward](../../nexttransformer/methods/chordres_flat_kalman_iso/kernels.py) · [Tests](../../tests/test_chordres_flat_kalman.py) · [Cost audit](../../evidence/costs/chord-flat-kalman/summary.json)
+[Reference](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_kalman_iso/__init__.py) · [Fused Triton forward and backward](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_kalman_iso/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_kalman.py) · [Cost audit](../../evidence/costs/chord-flat-kalman/summary.json)
 
 Implemented and checked at [83c73b1](https://github.com/lululu39/NextTransformer/tree/83c73b1939b027a79acf74f300fe70f59399a114). The isotropic run completed 2K and the diagonal model was subsequently queued.
 
@@ -14,8 +14,8 @@ Both plugins keep the [original Delta](2026-12-20-flat-complement-delta.md) posi
     m′ = b + g (v − dot(k,b))
     p′ = a ⊙ R / (R + a ⊙ I)
 
-- [Isotropic](../../configs/residual/chordres_flat_kalman_iso.json) carries one variance p per token and broadcasts it for the gain. I = 1.
-- [Diagonal](../../configs/residual/chordres_flat_kalman_diag.json) carries D variances. Iᵢ = D kᵢ². Unequal variances can steer the correction away from k, so it need not remain orthogonal to the updated position.
+- [Isotropic](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_kalman_iso.json) carries one variance p per token and broadcasts it for the gain. I = 1.
+- [Diagonal](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_kalman_diag.json) carries D variances. Iᵢ = D kᵢ². Unequal variances can steer the correction away from k, so it need not remain orthogonal to the updated position.
 
 These are depth adaptations of the covariance projections in [Kalman Delta Networks, §4 and Appendix E](https://arxiv.org/pdf/2609.07816#page=7). Both use information scale D for unit keys. This scale applies only to the stored posterior variance. The gain uses the predicted variance before the observation. A zero or collinear displacement (‖u‖ ≤ 10⁻⁶ ‖U‖) skips the observation and returns b and a. The terminal FFN reads m and only writes the position.
 

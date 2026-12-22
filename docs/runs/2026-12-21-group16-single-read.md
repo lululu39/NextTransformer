@@ -1,6 +1,6 @@
 # One lookahead normalization in MemRes-D
 
-[Config](../../configs/residual/chordres_flat_group16_single_norm.json) · [Plugin](../../nexttransformer/methods/chordres_flat_group16_single_norm/) · [Read kernel](../../nexttransformer/methods/chordres_flat/kernels.py) · [Tests](../../tests/test_chordres_flat_single_norm.py) · [Cost](../../evidence/costs/chord-flat-group16-single-norm/chordres_flat_group16_single_norm.json)
+[Config](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/configs/residual/chordres_flat_group16_single_norm.json) · [Plugin](https://github.com/lululu39/NextTransformer/tree/57d999480da568d36ab0dfd81a304711c63bcbd2/nexttransformer/methods/chordres_flat_group16_single_norm) · [Read kernel](../../nexttransformer/methods/chordres_flat/kernels.py) · [Tests](https://github.com/lululu39/NextTransformer/blob/57d999480da568d36ab0dfd81a304711c63bcbd2/tests/test_chordres_flat_single_norm.py) · [Cost](../../evidence/costs/chord-flat-group16-single-norm/chordres_flat_group16_single_norm.json)
 
 ## Paired comparison
 
