@@ -1,0 +1,13 @@
+# MemRes-D with 16 retention rates from 0.2 to 0.8
+
+[Configuration](../../configs/residual/memres_d_uniform_02_08.json) · [Initialization](../../nexttransformer/methods/memres_d_uniform_02_08/__init__.py) · [Model](../../nexttransformer/methods/memres_d/__init__.py) · [Test](../../tests/test_memres_d_uniform.py) · [Cost audit](../../evidence/costs/memres-d-uniform-02-08/summary.json)
+
+At each of 45 writes, group i starts at retention 0.20 + 0.04 i for i = 0 through 15. Apply the logit after interpolating the probabilities. The gates are independently trainable, have full-channel inputs, and use the same order across depth. Keep the shared Delta rate at 0.5 and all dynamic projection weights at zero. The final FFN only writes position.
+
+The [direct-smear MemRes-D](../../configs/residual/memres_d.json) control and this variant use the same zero initial memory, single normalized lookahead, unnormalized branch output and full-width Delta correction. Relative to this control only the retention logits change. The [previous 8K pair](2026-12-22-memres-beta-pair-8k.md) also normalized the initial position after smear. Comparisons against that pair therefore include a change to the initial residual state. This run is distinct from both the four-band and the 0.1–0.9 initializations.
+
+The audit gives 1,357,198,616 parameters and training FLOPs 0.33976% above Dense. The eight-GPU check confirmed the initial retention schedule and gradient flow, direct initial state with nonzero smear, unchanged optimizer groups and bitwise-identical initial logits versus the new control. Variable-length CORE-22 smoke evaluation covered up to 32 examples per task at context 2,048, followed by a synthetic FSDP backward with finite gradients for all 395 trainable tensors.
+
+Training uses [ec1237f](https://github.com/lululu39/NextTransformer/tree/ec1237f), its locked dependencies, seed 42, BF16, the original ClimbMix data order and tokenizer, eight H100s, microbatch 8, context 2,048 and eight gradient accumulation steps. Keep the native 46,875-step Muon and AdamW schedule, 40-step warmup and auxiliary peak LR 0.000848528137423857. The segment starts from scratch and processes 8,388,608,000 tokens. Validate BPB every 250 updates and save rolling checkpoints every 500 updates. At step 8,000 run full CORE-22 and save the complete resumable checkpoint before stopping.
+
+The eight-GPU real-data smoke test passed three updates with tracking disabled. The [formal run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/7a591579) started at 10:39 Beijing time on 22 December 2026. All ranks verified that only the 45 retention-bias tensors changed relative to the direct-smear control.
