@@ -25,3 +25,9 @@ Use [5239f39](https://github.com/lululu39/NextTransformer/tree/5239f39), its loc
 | 2,000 | 0.805873 |
 
 The three-step real-data smoke check confirmed all 398 parameter tensors were identical to the original initialization on every rank. The [fresh run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/5f81ee61) started at 11:13 Beijing time on 22 December 2026. It follows the requested early stop of the interpolation trial after logging step 830.
+
+## Continuation to 4,000 updates
+
+At 12:23 Beijing time on 22 December 2026 the same run was queued to resume from its complete step-2,000 checkpoint. Keep the original code revision, optimizer, RNG, all eight packing cursors, W&B ID and training schedule. Preserve the 2K checkpoint separately from rolling checkpoints. The continuation adds 2,000 updates for a cumulative 4,194,304,000 tokens. Validate every 250 updates, save the full state after the step-4,000 validation and stop. The first scheduled CORE milestone remains 8,000.
+
+The matched [control with post-smear normalization](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/48fa1366) reached 0.785992 BPB at step 4,000.
