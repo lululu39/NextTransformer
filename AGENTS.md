@@ -28,11 +28,14 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 
 ## Dense residual research on this fork
 
-- The default for new Dense memory runs is [MemRes-D](configs/residual/memres_d_beta75.json).
-  Start h at the smear output and memory at zero. Retain the single normalized
-  lookahead, raw branch force, direction-dependent steps, full-channel G16
-  sigmoid gates initialized at 0.75 and global Delta write initialized at 0.5.
-  See the [method and archive](nexttransformer/methods/memres_d_beta75/README.md).
+- Use [four-band MemRes-D](configs/residual/memres_d_four_band.json) by default for
+  new Dense residual-memory runs. Keep the direct smear output, zero initial
+  memory, single normalized lookahead, raw branch output, directional position
+  steps and one global Delta correction with initial write rate 0.5.
+  All 16 independently trainable gates read the full position. Initialize
+  consecutive groups of four at 0.2, 0.4, 0.6 and 0.8 in each writing sublayer.
+  The [uniform 0.75 preset](configs/residual/memres_d_beta75.json) remains a named control.
+  See the [method guide](nexttransformer/methods/memres_d_four_band/README.md).
 - [Flat](configs/residual/chordres_flat.json), Chord and MH-Chord remain
   comparison baselines. Preserve the pinned method and revision for resumes.
 - Default new Chord runs to simple tangent projection (project-only). Keep

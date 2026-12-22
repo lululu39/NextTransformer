@@ -1,6 +1,6 @@
 # Flat and Chord research
 
-Use [MemRes-D](../memres_d_beta75/README.md) for new Dense memory experiments. These three comparison baselines share the same backbone, Soft Force and fixed zero initial velocity. Each carries two D-dimensional vectors per token.
+Use [four-band MemRes-D](../memres_d_four_band/README.md) for new Dense memory experiments. These three comparison baselines share the same backbone, Soft Force and fixed zero initial velocity. Each carries two D-dimensional vectors per token.
 
 | Method | Configuration | Implementation | Run |
 |---|---|---|---|
