@@ -1,0 +1,30 @@
+# Retention controls for full-displacement Momentum
+
+[Original four-band experiment](2026-12-23-memres-g16-additive.md) · [Validation tests](../../tests/test_memres_momentum_gates.py) · [Cost proofs](../../evidence/costs/memres-momentum-gates/summary.json)
+
+Continue [a1023078](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a1023078) on its original [revision 649713d](https://github.com/lululu39/NextTransformer/tree/649713d57002b2c65d7f3c4d87e7741ec4b91545) and W&B ID. Verify the step 4,000 model and all eight optimizer, RNG and data shards before resuming at step 4,001. End at 8,000 with full CORE-22 and a resumable checkpoint. G16-Add is on hold and Single-Raw remains cancelled.
+
+| Order | Configuration | Initial retention | Gates per write | Token-dependent beta | End step | Parameters | FLOPs vs Dense |
+|---|---|---|---:|---|---:|---:|---:|
+| 1 | [Original G16](../../configs/residual/memres_g16_momentum.json) | Four bands | 16 | Yes | 8,000 | 1,357,198,616 | +0.2910% |
+| 2 | [G16 Uniform](../../configs/residual/memres_g16_momentum_beta75.json) | 0.75 | 16 | Yes | 8,000 | 1,357,198,616 | +0.2910% |
+| 3 | [G1](../../configs/residual/memres_g1_momentum.json) | 0.75 | 1 | Yes | 2,000 | 1,356,161,141 | +0.1576% |
+| 4 | [G4](../../configs/residual/memres_g4_momentum.json) | Four bands | 4 | Yes | 2,000 | 1,356,368,636 | +0.1842% |
+| 5 | [G16 Static](../../configs/residual/memres_g16_momentum_static.json) | Four bands | 16 | No | 2,000 | 1,356,092,696 | +0.1488% |
+
+All arms carry a D-dimensional position and zero-initialized D-dimensional memory. Every attention and MLP sublayer reads the same normalized lookahead and computes U with the same parallel and perpendicular position gains. The position accumulates U. The first 45 sublayers also write the full step to memory, with a learned token-dependent eta initialized at 0.5. The last FFN only updates the position.
+
+```text
+h_next = h + U
+m_next[g] = beta[g] * m[g] + eta * U[g]
+```
+
+Each dynamic retention gate reads all 1,536 position channels. The four bands are 0.2, 0.4, 0.6 and 0.8 on successive 384-channel spans. G4 shares a single gate on each span. Four-band G16 starts from the same per-channel values with four independent 96-channel gates in each span. Static keeps all 16 trainable biases per site and removes only their token projection rows. Lookahead, the two position gains and eta stay dynamic throughout.
+
+Compare G1 and G16 Uniform at 2K for granularity under equal starting retention. Compare G4 and Static separately with the four-band reference at 2K. The two 8K runs compare initialization recipes, including both the change in mean and the spread. Use periodic validation BPB and the 8K CORE-22 scores for the long pair.
+
+## Checks and schedule
+
+G16 Uniform reuses the original Momentum kernels. The compact controls use the same fused read with only the required projection rows. The write uses FP32 reductions and matches the reference G16 multiply-add order. The compact gates passed independent FP64 forward and gradient tests at widths 128 and 1,536, along with a bitwise comparison of the position and memory for matching initial rates on nonzero inputs. We checked that static retention is unchanged by a dynamic projection perturbation and that eta still changes.
+
+Eight H100s verified the shared initialization, initial logits, native optimizer groups, 463 variable input shapes in capped CORE-22, and a subsequent synthetic FSDP backward with finite gradients for all 395 trainable tensors for each model. Run each fresh trial from seed 42 on a separate W&B ID after a three-step real-data smoke check with tracking disabled. Use the same locked environment, ClimbMix manifest and tokenizer, BF16, 23 layers, width 1,536, FFN width 6,144, microbatch 8, accumulation 8 and 2,048-token context. Each update processes 1,048,576 tokens. Retain the 46,875-step Muon and AdamW schedule, 40-step warmup and auxiliary AdamW peak of 0.000848528137423857. Validate every 250 steps and checkpoint every 500. Only the two 8K runs reach a full CORE event. Stop the queue after Static.

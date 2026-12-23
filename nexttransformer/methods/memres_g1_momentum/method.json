@@ -1,0 +1,12 @@
+{
+  "name": "memres_g1_momentum",
+  "family": "residual",
+  "title": "Full-displacement Momentum with one dynamic retention rate initialized to 0.75",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

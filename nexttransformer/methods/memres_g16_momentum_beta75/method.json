@@ -1,0 +1,12 @@
+{
+  "name": "memres_g16_momentum_beta75",
+  "family": "residual",
+  "title": "Full-displacement Momentum with 16 independent dynamic retention rates initialized to 0.75",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

@@ -1,0 +1,12 @@
+{
+  "name": "memres_g4_momentum",
+  "family": "residual",
+  "title": "Full-displacement Momentum with four dynamic retention rates initialized to 0.2, 0.4, 0.6 and 0.8",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
