@@ -1,0 +1,12 @@
+{
+  "name": "memres_single",
+  "family": "residual",
+  "title": "Single-stream MemRes with no explicit decay",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
