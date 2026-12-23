@@ -1,0 +1,12 @@
+{
+  "name": "memres_single_raw",
+  "family": "residual",
+  "title": "Single-stream MemRes with full displacement Delta and no explicit decay",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
