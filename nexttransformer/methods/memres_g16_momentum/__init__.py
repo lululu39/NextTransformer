@@ -12,11 +12,12 @@ FOUR_BAND = tuple(rate for rate in (.2, .4, .6, .8) for _ in range(4))
 frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
-def reference_read(h, memory, weight, bias, readout=False):
+def reference_read(h, memory, weight, bias, readout=False, relative_mu=False):
     """Normalize the gate input and the lookahead separately, once each."""
     x = h.to(weight.dtype)
+    h2 = x.square().mean(-1, keepdim=True)
+    inv = (h2 + GATE_EPS).rsqrt()
     if weight.size(0) == 3 or readout:
-        inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
         z = F.linear(x, weight) * inv + bias
         mu = z[..., :1]
         # The optional fourth row is a signed readout, on the same scale as mu.
@@ -24,10 +25,16 @@ def reference_read(h, memory, weight, bias, readout=False):
         controls = torch.cat((mu, steps, z[..., 3:]) if readout else (mu, steps), -1)
     else:
         # Preserve the order of gradient accumulation. Slot 3 is beta[0] or eta.
-        z = F.linear(x, weight) * (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt() + bias
+        z = F.linear(x, weight) * inv + bias
         controls = torch.cat((z[..., :1], F.softplus(z[..., 1:3]), z[..., 3:4].sigmoid(), z[..., 4:]), -1)
         mu = z[..., :1]
-    raw = x + mu * memory.to(x.dtype)
+    m = memory.to(x.dtype)
+    if relative_mu:
+        # Rescale the read only. The branch and both writes keep the original state.
+        m2 = m.square().mean(-1, keepdim=True)
+        ratio = h2.clamp_min(1e-12).sqrt() * m2.clamp_min(1e-12).rsqrt()
+        mu = mu * torch.where((h2 > 0) & (m2 > 0), ratio, 0.)
+    raw = x + mu * m
     q = raw * raw.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
     return q.to(h.dtype), controls
 
@@ -68,7 +75,7 @@ def reference_write(h, memory, force, controls, eta_first):
 class MomentumSite(nn.Module):
     """One sublayer. An empty retention tuple selects the final position-only write."""
 
-    def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False):
+    def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False):
         super().__init__()
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
@@ -78,6 +85,7 @@ class MomentumSite(nn.Module):
             raise ValueError("Only the final position-only site can read velocity into the output")
         self.project = project
         self.readout = readout
+        self.relative_mu = relative_mu
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
         rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
         self.mu = nn.Parameter(torch.empty(1))
@@ -133,14 +141,16 @@ class MomentumSite(nn.Module):
             from .fused_backward import ReadForWrite
             # BF16-sharded sites also form the control projection in FP32.
             weight = self.token_weight.float() * scale
-            q, controls, h, memory = ReadForWrite.apply(h, memory, weight.contiguous(), bias.float(), self.readout)
+            q, controls, h, memory = ReadForWrite.apply(
+                h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu
+            )
         else:
             weight = self.token_weight * scale
             read = reference_read
             if use_cuda:
                 from .kernels import Read
                 read = Read.apply
-            q, controls = read(h, memory, weight, bias, self.readout)
+            q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
@@ -165,6 +175,7 @@ class GroupMomentum(ReferenceLM):
     static_beta = False
     project_velocity = False
     velocity_readout = False
+    relative_mu = False
 
     def __init__(self, config):
         super().__init__(config)
@@ -177,7 +188,7 @@ class GroupMomentum(ReferenceLM):
         self.residual_maps = nn.ModuleList(
             MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta,
                          project=self.project_velocity and i < count - 1,
-                         readout=self.velocity_readout and i == count - 1)
+                         readout=self.velocity_readout and i == count - 1, relative_mu=self.relative_mu)
             for i in range(count)
         )
 
