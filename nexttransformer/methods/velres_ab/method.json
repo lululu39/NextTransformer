@@ -1,7 +1,7 @@
 {
   "name": "velres_ab",
   "family": "residual",
-  "title": "VelRes A+B (velocity projection and final readout)",
+  "title": "VelRes A+B (velocity projection and token-dependent readout)",
   "options": {},
   "shell": {
     "layers": 23,

@@ -66,7 +66,7 @@ def _gate_partials(
 
 @triton.jit
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
-          BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr):
+          BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -79,7 +79,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
             z = tl.load(B + k) + tl.sum(w * h, 0) * inv
             if k == 1 or k == 2:
                 z = _positive(z)
-            elif k == 3:
+            elif k == 3 and not READOUT:
                 z = tl.sigmoid(z)
             tl.store(C + c + k, z)
             if k == 0:
@@ -108,7 +108,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
                 g *= -libdevice.expm1(-tl.load(C + c + k))
             elif k == 0:
                 g += dmu
-            elif k == 3:
+            elif k == 3 and not READOUT:
                 gate = tl.load(C + c + k)
                 g *= gate * (1. - gate)
             tl.store(dz + k, g)
@@ -119,14 +119,15 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias):
+    def forward(ctx, h, m, weight, bias, readout=False):
+        ctx.readout = readout
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -138,7 +139,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -151,8 +152,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0]
-        return dh, dm, torch.cat(parts), torch.cat(biases)
+            return dh, dm, parts[0], biases[0], None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None
 
 
 @triton.jit
@@ -183,10 +184,18 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
         dh = tl.load(GH + idx, mask, 0.).to(tl.float32)
         ds = dh
         dm = tl.full((BLOCK,), 0., tl.float32)
-    else:
+    if K == 4:
+        # Terminal readout uses the incoming velocity and the same BF16 position as A.
+        gamma = tl.load(C + c + 3)
+        if BWD:
+            dm = gamma * dh
+            tl.store(DC + c + 3, tl.sum(dh * m, 0))
+        else:
+            x = x.to(tl.bfloat16).to(tl.float32) + gamma * m
+    if not BWD:
         tl.store(HN + idx, x, mask)
 
-    if K != 3:
+    if K > 4:
         groups: tl.constexpr = 16 if K == 21 else K - 4
         # Slot 3 is activated in Read. Keep both trained gate layouts.
         group = lane // (D // groups)
@@ -262,12 +271,12 @@ class Write(torch.autograd.Function):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d, k = h.size(-1), controls.size(-1)
         groups = 16 if k == 21 else k - 4
-        if k not in (3, 5, 8, 20, 21) or (k != 3 and d % groups) or (k == 21 and eta_first):
+        if k not in (3, 4, 5, 8, 20, 21) or (k > 4 and d % groups) or (k == 21 and eta_first):
             raise ValueError("Invalid Momentum control count or group width")
         ctx.grid = (h.numel() // d,)
         ctx.sizes = d, k, triton.next_power_of_2(d), eta_first
         ctx.warps = _WRITE_WARPS.get(d, 4)
-        hn, mn = torch.empty_like(h), None if k == 3 else torch.empty_like(m)
+        hn, mn = torch.empty_like(h), None if k <= 4 else torch.empty_like(m)
         _write[ctx.grid](h, m, force, controls, hn, mn, None, None, None, None, None, None,
                          *ctx.sizes, False, num_warps=ctx.warps)
         ctx.save_for_backward(h, m, force, controls)
