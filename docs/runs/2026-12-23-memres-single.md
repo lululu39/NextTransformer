@@ -4,10 +4,10 @@ Pause the [four-band 2D run](https://wandb.ai/yibozhong657-none/nexttransformer-
 
 | Status | Method | Retention | Parameters | FLOPs vs. anchor |
 |---|---|---|---:|---:|
-| Queued | [memres_single](../../configs/residual/memres_single.json) | Fixed at 1 | 1,355,881,316 | +0.1102% |
-| Checks only | [memres_single_g16](../../configs/residual/memres_single_g16.json) | 16 full-width gates | 1,357,012,548 | +0.2617% |
+| Queued | [memres_single](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/configs/residual/memres_single.json) | Fixed at 1 | 1,355,881,316 | +0.1102% |
+| Checks only | [memres_single_g16](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/configs/residual/memres_single_g16.json) | 16 full-width gates | 1,357,012,548 | +0.2617% |
 
-Both use the same [implementation](../../nexttransformer/methods/memres_single/__init__.py) and [fused write](../../nexttransformer/methods/memres_single/kernels.py) at all 46 attention and MLP sites, including the last FFN. Only h persists across depth. The trial point defines a direction and is never carried.
+Both use the same [implementation](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/nexttransformer/methods/memres_single/__init__.py) and [fused write](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/nexttransformer/methods/memres_single/kernels.py) at all 46 attention and MLP sites, including the last FFN. Only h persists across depth. The trial point defines a direction and is never carried.
 
 ```text
 U = Branch(RMSNorm(h))
@@ -26,7 +26,7 @@ A zero direction gives a zero projection. The direct write term remains differen
 
 Use seed 42, the same ClimbMix manifest and tokenizer, 23 layers, width 1,536, FFN width 6,144, native smear and VE, BF16, 8 H100s, context 2,048, microbatch 8 and 8 accumulation steps. The fixed-retention run uses 2,000 updates (2,097,152,000 tokens) of the original 46,875-step Muon and AdamW schedule, including 40 warmup steps. The auxiliary AdamW peak LR is 0.000848528137423857. The new W&B run is separate from the 2D run. Validate every 250 steps and checkpoint every 500. The 2K segment has no scheduled CORE event.
 
-[Cost proofs](../../evidence/costs/memres-single/summary.json) and fingerprints passed. Eight-GPU checks covered [forward and backward parity](../../tests/test_memres_single.py) with a double-precision reference, equality at unit retention, and all 169 shared parameter tensors against the original seed. A capped CORE check covered all 22 tasks and 463 input shapes, followed by a synthetic FSDP backward with finite gradients for all 304 trainable tensors in each model. All 46 branch output projections received gradients. This diagnostic measured terminal hidden RMS near 1 and 1.77e-5 respectively at initialization. These figures describe initialization only.
+[Cost proofs](../../evidence/costs/memres-single/summary.json) and fingerprints passed. Eight-GPU checks covered [forward and backward parity](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/tests/test_memres_single.py) with a double-precision reference, equality at unit retention, and all 169 shared parameter tensors against the original seed. A capped CORE check covered all 22 tasks and 463 input shapes, followed by a synthetic FSDP backward with finite gradients for all 304 trainable tensors in each model. All 46 branch output projections received gradients. This diagnostic measured terminal hidden RMS near 1 and 1.77e-5 respectively at initialization. These figures describe initialization only.
 
 ## Queue
 

@@ -1,6 +1,6 @@
 # Four initial retention rates for MemRes-D
 
-[Config](../../configs/residual/memres_d_four_band.json) · [Initializer](../../nexttransformer/methods/memres_d_four_band/__init__.py) · [Shared model and kernels](../../nexttransformer/methods/memres_d_beta75/) · [Test](../../tests/test_memres_d_four_band.py) · [Cost audit](../../evidence/costs/memres-d-four-band/summary.json)
+[Config](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/configs/residual/memres_d_four_band.json) · [Initializer](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/nexttransformer/methods/memres_d_four_band/__init__.py) · [Shared model and kernels](https://github.com/lululu39/NextTransformer/tree/37da625975ff230da017a1462952e85eca8ac77c/nexttransformer/methods/memres_d_beta75/) · [Test](https://github.com/lululu39/NextTransformer/blob/37da625975ff230da017a1462952e85eca8ac77c/tests/test_memres_d_four_band.py) · [Cost audit](../../evidence/costs/memres-d-four-band/summary.json)
 
 The [direct-smear control](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/5f81ee61) initializes every retention gate to 0.75. This fresh run uses four bands in the same order at all 45 memory writes.
 

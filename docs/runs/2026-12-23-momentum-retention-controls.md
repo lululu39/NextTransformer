@@ -36,3 +36,15 @@ On 24 December 2026 at 09:19 Beijing time, the owner extended the queue with one
 At 8,000 updates, the four-band checkpoint recorded 0.773585 periodic validation BPB and 23.98 CORE on the 100-point scale. The [uniform 0.75 control](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/d38158bd) recorded 0.773275 BPB and 22.94 CORE. The continuation uses the existing four-band checkpoint with 8,388,608,000 input tokens. Before handoff the controller verified the model and eight rank files against their SHA256 digests, all 835 local events against the expected event schedule, the W&B endpoint and run configuration, and the eight data buffers and cursors at 512,000 sequences per rank. An independent local copy of the event history and hard links to the 8K checkpoint preserve the prefix through rolling checkpoint pruning.
 
 Resume at update 8,001 on the original W&B ID, with the existing optimizer and RNG states and the same data order, seed 42, BF16, 8 H100s, 2,048-token context, microbatch 8 and eight accumulation steps. The original 46,875-step Muon and AdamW schedule continues without another warmup or a time cutoff. The remaining 38,875 updates bring the total to 49,152,000,000 tokens. Retain periodic BPB every 250 steps, rolling checkpoints every 500 and full CORE-22 at 16K, 24K, 32K, 40K and 46,875. The controller checks the final resumable checkpoint, separate final train and validation BPB, CORE-22 and cumulative run audit.
+
+## Completed control segments
+
+| Run | 2K validation BPB | 8K validation BPB | 8K CORE ×100 |
+|---|---:|---:|---:|
+| [G16 four bands](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a1023078) | 0.805479 | 0.773585 | 23.98 |
+| [G16 Uniform](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/d38158bd) | 0.804940 | 0.773275 | 22.94 |
+| [G1](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/3bfe585d) | 0.807511 | — | — |
+| [G4](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/58b5c632) | 0.806118 | — | — |
+| [G16 Static](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/0e34482d) | 0.808097 | — | — |
+
+The last three controls ended at 2K. On 24 December 2026, after Static completed, the original G16 run resumed at update 8,001 on the same W&B ID. The controller verified the eight restored cursors, optimizer states and training configuration. See the [Momentum guide](../../nexttransformer/methods/memres_g16_momentum/README.md) for the standalone implementation, compatibility checks and archive.

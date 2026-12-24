@@ -28,14 +28,15 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 
 ## Dense residual research on this fork
 
-- Use [four-band MemRes-D](configs/residual/memres_d_four_band.json) by default for
-  new Dense residual-memory runs. Keep the direct smear output, zero initial
-  memory, single normalized lookahead, raw branch output, directional position
-  steps and one global Delta correction with initial write rate 0.5.
-  All 16 independently trainable gates read the full position. Initialize
-  consecutive groups of four at 0.2, 0.4, 0.6 and 0.8 in each writing sublayer.
-  The [uniform 0.75 preset](configs/residual/memres_d_beta75.json) remains a named control.
-  See the [method guide](nexttransformer/methods/memres_d_four_band/README.md).
+- Use [four-band G16-Momentum](configs/residual/memres_g16_momentum.json) for
+  new Dense residual-memory runs. Start h at the smear output and m at zero.
+  Keep the single normalized lookahead, raw branch output and directional
+  position steps. Add the full displacement to h and write it to retained
+  memory with a token-dependent rate initialized at 0.5. Each of the 16
+  dynamic retention gates reads all channels. Initialize four consecutive
+  gates at each of 0.2, 0.4, 0.6 and 0.8.
+  Keep G16 Uniform, G1, G4 and G16 Static as named controls. See the
+  [method guide and experiment archive](nexttransformer/methods/memres_g16_momentum/README.md).
 - [Flat](configs/residual/chordres_flat.json), Chord and MH-Chord remain
   comparison baselines. Preserve the pinned method and revision for resumes.
 - Default new Chord runs to simple tangent projection (project-only). Keep

@@ -1,36 +1,126 @@
-"""Four-band MemRes controls with additive memory writes."""
+"""Full-displacement Momentum with per-token retention gates over channel groups."""
+import math
+
 import torch
+from torch import nn
+from torch.nn import functional as F
 
-from nexttransformer.methods.memres_d_beta75 import (
-    GROUPS, KEY_REL_TOL_SQ, MemResD, frozen as frozen,
-)
-from nexttransformer.methods.memres_d_four_band import init as init
+from nexttransformer.models.lm import ReferenceLM
+
+GATE_EPS = 1e-6
+FOUR_BAND = tuple(rate for rate in (.2, .4, .6, .8) for _ in range(4))
+frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
-def reference_write(h, memory, force, controls, complement=False):
-    """Write the full step or its component orthogonal to the new position."""
+def reference_read(h, memory, weight, bias):
+    """Normalize the gate input and the lookahead separately, once each."""
+    x = h.to(weight.dtype)
+    if weight.size(0) == 3:
+        inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
+        z = F.linear(x, weight) * inv + bias
+        mu = z[..., :1]
+        controls = torch.cat((mu, F.softplus(z[..., 1:3])), -1)
+    else:
+        # Preserve the order of gradient accumulation. Slot 3 is beta[0] or eta.
+        z = F.linear(x, weight) * (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt() + bias
+        controls = torch.cat((z[..., :1], F.softplus(z[..., 1:3]), z[..., 3:4].sigmoid(), z[..., 4:]), -1)
+        mu = z[..., :1]
+    raw = x + mu * memory.to(x.dtype)
+    q = raw * raw.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
+    return q.to(h.dtype), controls
+
+
+def reference_write(h, memory, force, controls, eta_first):
+    """Add the same FP32 step to the position and, scaled by eta, to retained memory."""
     f, m = force.to(controls.dtype), memory.to(controls.dtype)
     perp, par = controls[..., 1:3].split(1, -1)
     along = (f * m).mean(-1, keepdim=True) / m.square().mean(-1, keepdim=True).clamp_min(1e-12)
     step = perp * f + ((par - perp) * along) * m
-    x = h.to(step.dtype) + step
+    x = (h.to(step.dtype) + step).to(h.dtype)
     if controls.size(-1) == 3:
-        return x.to(h.dtype), None
-
-    beta = torch.cat((controls[..., 3:4], controls[..., 5:].sigmoid()), -1)
-    prior = beta.repeat_interleave(h.size(-1) // GROUPS, -1) * m
-    eta = controls[..., 4:5].sigmoid()
-    if complement:
-        xx = x.square().sum(-1, keepdim=True)
-        u = step - ((step * x).sum(-1, keepdim=True) / torch.where(xx > 0, xx, 1.)) * x
-        valid = u.square().sum(-1, keepdim=True) > KEY_REL_TOL_SQ * step.square().sum(-1, keepdim=True)
-        eta = torch.where(valid, eta, 0.)
-        step = u
-    return x.to(h.dtype), (prior + eta * step).to(memory.dtype)
+        return x, None
+    if eta_first:
+        eta = controls[..., 3:4]
+        beta = controls[..., 4:].sigmoid()
+    else:
+        beta = torch.cat((controls[..., 3:4], controls[..., 5:].sigmoid()), -1)
+        eta = controls[..., 4:5].sigmoid()
+    prior = m * beta.repeat_interleave(h.size(-1) // beta.size(-1), -1)
+    return x, (prior + eta * step).to(memory.dtype)
 
 
-class GroupMomentum(MemResD):
-    complement = False
+class MomentumSite(nn.Module):
+    """One sublayer. An empty retention tuple selects the final position-only write."""
+
+    def __init__(self, width, rates=(), static_beta=False):
+        super().__init__()
+        self.rates = rates
+        self.static_beta = static_beta and bool(rates)
+        # Keep parameter names, registration order and gate rows of the trained checkpoints.
+        rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates))
+        self.mu = nn.Parameter(torch.empty(1))
+        self.steps = nn.Parameter(torch.empty(2))
+        self.token_weight = nn.Parameter(torch.empty(rows, width))
+        self.mix_scales = nn.Parameter(torch.empty(3 if rates else 2))
+        if rates:
+            self.write_bias = nn.Parameter(torch.empty(1 + len(rates)))
+        self.reset_parameters()
+
+    @property
+    def eta_first(self):
+        # The dynamic G16 checkpoints store beta[0], eta, beta[1:] in that order.
+        # The smaller projections and static control store eta before all betas.
+        return len(self.rates) != 16 or self.static_beta
+
+    @torch.no_grad()
+    def reset_parameters(self):
+        self.mu.zero_()
+        self.steps.fill_(math.log(math.expm1(.05)))
+        self.token_weight.zero_()
+        self.mix_scales.fill_(.01)
+        if self.rates:
+            logits = [math.log(p / (1. - p)) for p in self.rates]
+            logits.insert(0 if self.eta_first else 1, 0.)
+            self.write_bias.copy_(self.write_bias.new_tensor(logits))
+
+    def forward(self, h, memory):
+        scales = [self.mix_scales[:1], self.mix_scales[1:2].expand(2)]
+        biases = [self.mu, self.steps]
+        if self.rates:
+            count = self.token_weight.size(0) - 3
+            scales.append(self.mix_scales[2:].expand(count))
+            biases.append(self.write_bias[:count])
+        weight = self.token_weight * torch.cat(scales)[:, None]
+        read = reference_read
+        if h.is_cuda and h.dtype == torch.bfloat16:
+            from .kernels import Read
+            read = Read.apply
+        q, controls = read(h, memory, weight, torch.cat(biases))
+        if self.static_beta:
+            controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
+        return q, controls
+
+
+def _embedding_reset_by_shell():
+    """The native shell seeds embeddings. Skip the plugin pass's extra random draw."""
+
+
+class GroupMomentum(ReferenceLM):
+    rates = FOUR_BAND
+    static_beta = False
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.width % len(self.rates):
+            raise ValueError("Memory groups must partition the channel dimension")
+        for module in self.modules():
+            if isinstance(module, nn.Embedding):
+                module.reset_parameters = _embedding_reset_by_shell
+        count = 2 * len(self.transformer.h)
+        self.residual_maps = nn.ModuleList(
+            MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta)
+            for i in range(count)
+        )
 
     def _ordinary_hidden(self, idx):
         h = self._embed_reference(idx)
@@ -45,13 +135,14 @@ class GroupMomentum(MemResD):
         for i, layer in enumerate(self.transformer.h):
             ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
             window = self._window(i, depth)
-            q, controls = self.residual_maps[2 * i](h, memory)
+            attn, mlp = self.residual_maps[2 * i], self.residual_maps[2 * i + 1]
+            q, controls = attn(h, memory)
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, memory = write(h, memory, force, controls, self.complement)
-            q, controls = self.residual_maps[2 * i + 1](h, memory)
-            h, memory = write(h, memory, layer.mlp(q), controls, self.complement)
+            h, memory = write(h, memory, force, controls, attn.eta_first)
+            q, controls = mlp(h, memory)
+            h, memory = write(h, memory, layer.mlp(q), controls, mlp.eta_first)
         return h, None
 
 
