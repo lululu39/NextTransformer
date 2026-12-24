@@ -87,7 +87,6 @@ class MomentumSite(nn.Module):
         """Return the state views as well when the caller will perform a residual write."""
         use_cuda = h.is_cuda and h.dtype == torch.bfloat16
         fuse = (for_write and use_cuda and self.training and torch.is_grad_enabled()
-                and not self.eta_first and h.size(-1) in (1024, 1536)
                 and memory.dtype == h.dtype and memory is not h and h.numel() > 0)
         scales = [self.mix_scales[:1], self.mix_scales[1:2].expand(2)]
         biases = [self.mu, self.steps]
@@ -101,16 +100,27 @@ class MomentumSite(nn.Module):
             from .fused_backward import ReadForWrite
             # BF16-sharded sites also form the control projection in FP32.
             weight = self.token_weight.float() * scale.float()
-            return ReadForWrite.apply(h, memory, weight.contiguous(), bias.float())
-        weight = self.token_weight * scale
-        read = reference_read
-        if use_cuda:
-            from .kernels import Read
-            read = Read.apply
-        q, controls = read(h, memory, weight, bias)
+            q, controls, h, memory = ReadForWrite.apply(h, memory, weight.contiguous(), bias.float())
+        else:
+            weight = self.token_weight * scale
+            read = reference_read
+            if use_cuda:
+                from .kernels import Read
+                read = Read.apply
+            q, controls = read(h, memory, weight, bias)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
+
+    def step(self, h, memory, branch, *args, **kwargs):
+        """Run one attention or FFN branch and route both state gradients through its read."""
+        q, controls, h, memory = self(h, memory, for_write=True)
+        force = branch(q, *args, **kwargs)
+        write = reference_write
+        if h.is_cuda and h.dtype == torch.bfloat16:
+            from .kernels import Write
+            write = Write.apply
+        return write(h, memory, force, controls, self.eta_first)
 
 
 def _embedding_reset_by_shell():
@@ -137,10 +147,6 @@ class GroupMomentum(ReferenceLM):
     def _ordinary_hidden(self, idx):
         h = self._embed_reference(idx)
         memory = torch.zeros_like(h)
-        write = reference_write
-        if h.is_cuda and h.dtype == torch.bfloat16:
-            from .kernels import Write
-            write = Write.apply
 
         length, depth = idx.size(1), self.config.n_layer
         cos_sin = self.cos[:, :length], self.sin[:, :length]
@@ -148,13 +154,10 @@ class GroupMomentum(ReferenceLM):
             ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
             window = self._window(i, depth)
             attn, mlp = self.residual_maps[2 * i], self.residual_maps[2 * i + 1]
-            q, controls, h, memory = attn(h, memory, for_write=True)
-            force = layer.attn(q, ve, cos_sin, window, None)
+            h, memory = attn.step(h, memory, layer.attn, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, memory = write(h, memory, force, controls, attn.eta_first)
-            q, controls, h, memory = mlp(h, memory, for_write=True)
-            h, memory = write(h, memory, layer.mlp(q), controls, mlp.eta_first)
+            h, memory = mlp.step(h, memory, layer.mlp)
         return h, None
 
 

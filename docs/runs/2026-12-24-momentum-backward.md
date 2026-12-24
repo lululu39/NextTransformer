@@ -2,13 +2,13 @@
 
 [Fused backward](../../nexttransformer/methods/memres_g16_momentum/fused_backward.py) · [Timing and full-shape parity](../../launch/benchmark_momentum_read.py) · [Tests](../../tests/test_momentum_fused_backward.py) · [Training run](2026-12-23-momentum-retention-controls.md)
 
-The [initial benchmark](https://github.com/lululu39/NextTransformer/tree/261b352a23aa46bb71120e38545e5ad124029b03) tested the backward as an opt-in path. It is now the default for new dynamic G16 training at widths 1,536 and 1,024 on CUDA BF16. Both four-band and uniform initialization use it. The ongoing [four-band Dense run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a1023078) remains on its original [training revision](https://github.com/lululu39/NextTransformer/tree/649713d57002b2c65d7f3c4d87e7741ec4b91545), including any later resume.
+The [initial benchmark](https://github.com/lululu39/NextTransformer/tree/261b352a23aa46bb71120e38545e5ad124029b03) tested the backward as an opt-in path. All Momentum training presets now use this backward on CUDA BF16 through the shared sublayer API. The ongoing [four-band Dense run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a1023078) remains on its original [training revision](https://github.com/lululu39/NextTransformer/tree/649713d57002b2c65d7f3c4d87e7741ec4b91545), including any later resume.
 
 ## What changed
 
 Keep the original FP32 gate reductions in the forward pass and the existing position and memory write. In backward, the read incorporates the two gradients from the write with the existing BF16 rounding order. A single set of Tensor Core tiles covers all 20 weight rows, using the same two BF16 parts per control gradient. The bias gradient keeps the original order of summation in groups of 16 and 4.
 
-For a future MoE adapter, pass the returned state views into the write to connect both gradient paths. For BF16-sharded weights the read forms its control projection in FP32. The terminal FFN continues to use the standard three-control read.
+For new integrations call `site.step(h, memory, branch)`. That method passes the returned state views into the write to connect both gradient paths. For BF16-sharded weights the read forms its control projection in FP32. The original timing harness exercises the equivalent low-level pairing shown below.
 
 ```python
 q, controls, h_write, m_write = read_for_write(site, h, memory)
@@ -33,11 +33,17 @@ All eight ranks improved on the combined measurement. The P10 statistic reduces 
 - A separate synthetic eight-rank FSDP check used the native d1024-240tpp MoE FFN, its gated normalization and its 256-expert Top-4 router. Ordered routes, read activations and controls matched for all 262,144 tokens. The maximum relative L2 gradient difference against the reference was 5.82e-6, compared with 6.29e-6 for a repeated reference pass. These are single-FFN measurements. No full MoE training was launched.
 - A separate exploratory Tensor Core forward projection reduced the isolated pair time by about 31% with FP32 control parameters. The changed floating-point reduction order yielded 1.60% relative gradient error on the Dense checkpoint and changed expert membership for 28 of 262,144 tokens on the synthetic MoE FFN. We excluded that projection from the candidate.
 
-## Default path checks
+## Initial G16 default checks
 
-The model selects the fused backward only during gradient-enabled training. Evaluation, the terminal FFN, G1, G4 and G16 Static continue to use the regular kernel. The [updated calibration](../../evidence/costs/memres-momentum-fused/summary.json) preserves all five model configurations, parameter counts and training FLOPs. MoE integration remains separate.
+The [first integration](https://github.com/lululu39/NextTransformer/tree/c2ab7a31da52945932d0c89e33d905bea6a0c327) selected the fused backward for gradient-enabled training at the 45 dynamic G16 memory writes. Evaluation, the terminal FFN, G1, G4 and G16 Static kept the regular kernel in that revision. The [updated calibration](../../evidence/costs/memres-momentum-fused/summary.json) preserves all five model configurations, parameter counts and training FLOPs. The MoE timing used the input shape of the d1024 track.
 
 The integrated default was tested against the previous implementation on eight H100s using the 8K four-band checkpoint. After the capped CORE-22 check, all 45 writing sublayers executed the fused backward. Logits, cross-entropy, FSDP loss and all 395 trainable parameter gradients matched bitwise. Each rank passed 30 tests covering the two dynamic G16 configurations, alternate gate counts, static retention and evaluation.
+
+## Sharing the kernel across Momentum presets
+
+The [shared path](../../nexttransformer/methods/memres_g16_momentum/README.md#shared-training-path) supports the 3, 4, 5, 8 and 20 projected control rows used by the five presets, including terminal sites. It handles partial 128-channel tiles. The [latest calibration](../../evidence/costs/memres-momentum-shared/summary.json) preserves model shapes, parameter counts and theoretical FLOPs. The timing figures above apply only to the benchmarked dynamic G16 shapes.
+
+After the change to the shared entry point, an eight-rank replay with the four-band 8K checkpoint counted 46 fused backward calls including the terminal FFN. All logits, losses and 395 gradient tensors matched the preceding implementation bitwise. An isolated FSDP test of the same entry point with the native d1024 MoE FFN reproduced every ordered Top-4 route over 262,144 synthetic tokens. This check covers the branch interface. It does not add a new MoE training configuration.
 
 ## Reproduction
 

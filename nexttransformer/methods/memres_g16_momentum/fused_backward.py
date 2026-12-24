@@ -1,4 +1,4 @@
-"""Fused backward for dynamic G16 Momentum training.
+"""Fused backward for all full-displacement Momentum training sites.
 
 The existing forward and write stay unchanged. Pass the returned state views
 to the write so its gradients reach the same backward as the lookahead.
@@ -9,17 +9,17 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 from . import GATE_EPS
-from .kernels import _read
+from .kernels import _gate_partials, _read
 
 
 @triton.jit
-def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr):
+def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
     h = tl.load(H + idx, lane < D, 0.).to(tl.float32)
     inv = tl.rsqrt(tl.sum(h * h, 0) / D + EPS)
-    c = row * 20
+    c = row * K
     mu = tl.load(C + c)
     m = tl.load(M + idx, lane < D, 0.).to(tl.float32)
     raw = h + mu * m
@@ -32,21 +32,22 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, EPS: tl.const
     dm = (mu * dh).to(tl.bfloat16).to(tl.float32) + tl.load(AM + idx, lane < D, 0.).to(tl.float32)
     tl.store(DM + idx, dm, lane < D)
     dmu = tl.sum(m * dh, 0)
-    dz = DZ + row * 21
-    tl.store(dz + 20, inv)
+    dz = DZ + row * (K + 1)
+    tl.store(dz + K, inv)
     # Copy the linear controls together. Only the first four need extra work.
-    block = tl.arange(0, 32)
-    tl.store(dz + block, tl.load(DC + c + block, block < 20, 0.), (block >= 4) & (block < 20))
+    if K > 4:
+        block = tl.arange(0, 32)
+        tl.store(dz + block, tl.load(DC + c + block, block < K, 0.), (block >= 4) & (block < K))
     dg = tl.full((BLOCK,), 0., tl.float32)
-    for k in tl.static_range(20):
+    for k in tl.static_range(K):
         g = tl.load(DC + c + k)
         if k == 1 or k == 2:
             g *= -libdevice.expm1(-tl.load(C + c + k))
         elif k == 0:
             g += dmu
         elif k == 3:
-            beta = tl.load(C + c + 3)
-            g *= beta * (1. - beta)
+            gate = tl.load(C + c + 3)
+            g *= gate * (1. - gate)
         if k < 4:
             tl.store(dz + k, g)
         dg += g * tl.load(W + k * D + lane, lane < D, 0.)
@@ -67,11 +68,11 @@ def _partials(H, DZ, PW, N, D: tl.constexpr, EVEN: tl.constexpr):
         h = H + r[:, None] * D + cols[None, :]
         grad = DZ + r[:, None] * 21 + k[None, :]
         if EVEN:
-            x = tl.load(h)
+            x = tl.load(h, cols[None, :] < D, 0.)
             z = tl.load(grad, k[None, :] < 20, 0.)
             inv = tl.load(DZ + r * 21 + 20)
         else:
-            x = tl.load(h, r[:, None] < N, 0.)
+            x = tl.load(h, (r[:, None] < N) & (cols[None, :] < D), 0.)
             z = tl.load(grad, (r[:, None] < N) & (k[None, :] < 20), 0.)
             inv = tl.load(DZ + r * 21 + 20, r < N, 0.)
         z *= inv[:, None]
@@ -79,7 +80,7 @@ def _partials(H, DZ, PW, N, D: tl.constexpr, EVEN: tl.constexpr):
         lo = (z - hi.to(tl.float32)).to(tl.bfloat16)
         acc = tl.dot(tl.trans(hi), x, acc)
         acc = tl.dot(tl.trans(lo), x, acc)
-    tl.store(PW + (split * 20 + k[:, None]) * D + cols[None, :], acc, k[:, None] < 20)
+    tl.store(PW + (split * 20 + k[:, None]) * D + cols[None, :], acc, (k[:, None] < 20) & (cols[None, :] < D))
 
 
 @triton.jit
@@ -99,32 +100,36 @@ def _bias(DZ, PB, N):
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
     def forward(ctx, h, m, w, b):
-        if (m.shape != h.shape or w.shape != (20, h.size(-1)) or b.shape != (20,)
+        k, d = w.shape
+        if (k not in (3, 4, 5, 8, 20) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
-            raise ValueError("G16 states and projection must share a device and matching dimensions")
+            raise ValueError("Momentum states and projection must share a device and matching dimensions")
         h, m = h.contiguous(), m.contiguous()
-        d = h.size(-1)
         n = h.numel() // d
-        c = w.new_empty((*h.shape[:-1], 20))
+        c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, 20, triton.next_power_of_2(d), GATE_EPS, False, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
     @staticmethod
     def backward(ctx, dq, dc, ah, am):
         h, m, w, c = ctx.saved_tensors
-        d = h.size(-1)
+        k, d = w.shape
         n = h.numel() // d
         dh, dm = torch.empty_like(h), torch.empty_like(m)
-        dz = w.new_empty((n, 21))
+        dz = w.new_empty((n, k + 1))
         _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(), ah.contiguous(), am.contiguous(),
-                    dh, dm, dz, d, GATE_EPS, triton.next_power_of_2(d), num_warps=1)
+                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), num_warps=1)
         splits = triton.cdiv(n, 256)
-        pw = w.new_empty((splits, 20, d))
-        pb = w.new_empty((splits, 20))
-        _partials[(d // 128, splits)](h, dz, pw, n, d, n % 256 == 0, num_warps=4, num_stages=3)
+        pw = w.new_empty((splits, k, d))
+        pb = w.new_empty((splits, k))
+        if k <= 16:
+            # Compact and terminal sites need only one projection tile.
+            _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, n, d, k, 256, 32, 64)
+            return dh, dm, pw.sum(0), pb.sum(0)
+        _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, n % 256 == 0, num_warps=4, num_stages=3)
         _bias[(splits, 2)](dz, pb, n, num_warps=4)
         # Preserve the original 16 + 4 bias reductions, including strides.
         db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
