@@ -1,8 +1,8 @@
-# Full-displacement Momentum
+# VelRes (Velocity Residual)
 
 [Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum-fp32-scales/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)
 
-Each token carries a position h and a memory m, both of width D. The position starts at the native smear output and memory starts at zero. Attention and MLP sublayers share the update rule and have separate parameters.
+VelRes carries a position h and a velocity m for each token. Both have width D. The velocity stores a running memory of past displacements. The position starts at the native smear output and velocity starts at zero. Attention and MLP sublayers share the update rule and have separate parameters.
 
 ```text
 q = RMSNorm(h + μm)
@@ -18,7 +18,7 @@ The lookahead μ, step sizes α and write rate η are predicted from the full po
 
 | Configuration | Gates per write | Initial β | Gate input |
 |---|---:|---|---|
-| [G16 Momentum, default](../../../configs/residual/memres_g16_momentum.json) | 16 | Four bands | Full position |
+| [VelRes, default G16](../../../configs/residual/memres_g16_momentum.json) | 16 | Four bands | Full position |
 | [G16 Uniform](../../../configs/residual/memres_g16_momentum_beta75.json) | 16 | 0.75 | Full position |
 | [G1](../../../configs/residual/memres_g1_momentum.json) | 1 | 0.75 | Full position |
 | [G4](../../../configs/residual/memres_g4_momentum.json) | 4 | Four bands | Full position |
@@ -28,7 +28,7 @@ Each G16 gate controls 96 contiguous channels at D = 1,536. Gates that start wit
 
 ## Checkpoints and archive
 
-The five presets preserve their method IDs, parameter names, shapes and registration order. In the two dynamic G16 presets the first retention logit precedes the write-rate logit. The other presets put the write-rate logit first. The kernels preserve both checkpoint layouts.
+VelRes retains the original `memres_*_momentum*` method IDs for checkpoint compatibility. All five presets preserve parameter names, shapes and registration order. In the two dynamic G16 presets the first retention logit precedes the write-rate logit. The other presets put the write-rate logit first. The kernels preserve both checkpoint layouts.
 
 Resume existing training with the original source revision and configuration recorded by each run. The [four-band run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a1023078) uses [649713d](https://github.com/lululu39/NextTransformer/tree/649713d57002b2c65d7f3c4d87e7741ec4b91545). The four retention ablations use [861e702](https://github.com/lululu39/NextTransformer/tree/861e702925407490c3a41e1fe3642a4b349c4a7c).
 

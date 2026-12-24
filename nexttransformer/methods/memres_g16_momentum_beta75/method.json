@@ -1,7 +1,7 @@
 {
   "name": "memres_g16_momentum_beta75",
   "family": "residual",
-  "title": "Full-displacement Momentum with 16 independent dynamic retention rates initialized to 0.75",
+  "title": "VelRes G16 Uniform",
   "options": {},
   "shell": {
     "layers": 23,

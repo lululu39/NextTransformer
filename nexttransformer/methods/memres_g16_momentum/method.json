@@ -1,7 +1,7 @@
 {
   "name": "memres_g16_momentum",
   "family": "residual",
-  "title": "Four-band MemRes with additive G16 memory and full displacement",
+  "title": "VelRes (Velocity Residual)",
   "options": {},
   "shell": {
     "layers": 23,

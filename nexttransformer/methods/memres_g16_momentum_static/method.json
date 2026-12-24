@@ -1,7 +1,7 @@
 {
   "name": "memres_g16_momentum_static",
   "family": "residual",
-  "title": "Full-displacement Momentum with 16 token-independent learned retention rates with four initial values",
+  "title": "VelRes G16 Static",
   "options": {},
   "shell": {
     "layers": 23,

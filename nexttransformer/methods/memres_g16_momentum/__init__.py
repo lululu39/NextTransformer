@@ -1,4 +1,4 @@
-"""Full-displacement Momentum with per-token retention gates over channel groups."""
+"""VelRes (Velocity Residual) with per-token retention gates over channel groups."""
 import math
 
 import torch

@@ -31,16 +31,18 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 - Select candidates with training loss or the dev split (`shard_06541.parquet`). The validation shard and CORE-22
   are reserved for the formal run.
 
-## Momentum training on this fork
+## VelRes training on this fork
 
-- Use the shared `MomentumSite.step` for every new Momentum residual integration,
+- Call the method **VelRes (Velocity Residual)**. Use `velres` in new run names.
+  Preserve the existing `memres_*_momentum*` method IDs, checkpoint keys and historical run names.
+- Use the shared `MomentumSite.step` for every new VelRes integration,
   including Dense, MoE and recursive blocks. All five presets use the fused
   backward for CUDA BF16 training. Keep existing runs and their resumes on
   their pinned code, including four-band run `a1023078` at `649713d`.
 
 ## Dense residual research on this fork
 
-- Use [four-band G16-Momentum](configs/residual/memres_g16_momentum.json) for
+- Use [VelRes (four-band G16)](configs/residual/memres_g16_momentum.json) for
   new Dense residual-memory runs. Start h at the smear output and m at zero.
   Keep the single normalized lookahead, raw branch output and directional
   position steps. Add the full displacement to h and write it to retained

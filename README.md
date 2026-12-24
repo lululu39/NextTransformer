@@ -34,7 +34,7 @@ recurrent depth, sparse and linear attention, residual-stream variants and hybri
 49.152B tokens, at the same theoretical training FLOPs per token, and evaluates them at the same checkpoints. Every
 result is an audited, file-backed record, and AI agents can research new architectures under the very same rules.
 
-**Default Dense residual on this fork** · [Four-band G16-Momentum](configs/residual/memres_g16_momentum.json) · [Method guide](nexttransformer/methods/memres_g16_momentum/README.md) · [Flat and Chord baselines](nexttransformer/methods/chordres_flat/README.md)
+**Default Dense residual on this fork** · [VelRes (Velocity Residual)](configs/residual/memres_g16_momentum.json) · [Method guide](nexttransformer/methods/memres_g16_momentum/README.md) · [Flat and Chord baselines](nexttransformer/methods/chordres_flat/README.md)
 
 ## News
 

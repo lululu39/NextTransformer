@@ -1,4 +1,4 @@
-"""Fused backward for all full-displacement Momentum training sites.
+"""Fused backward for all VelRes training sites.
 
 The existing forward and write stay unchanged. Pass the returned state views
 to the write so its gradients reach the same backward as the lookahead.
