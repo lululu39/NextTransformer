@@ -26,7 +26,12 @@ def _gate_partials(
     CHUNK: tl.constexpr,
     BR: tl.constexpr,
     BC: tl.constexpr,
+    START: tl.constexpr = 0,
+    TOTAL: tl.constexpr = 0,
 ):
+    # Slice the controls in place. Matching the fused row stride also preserves
+    # the reduction order for the bias when TOTAL + 1 is even.
+    stride: tl.constexpr = TOTAL + 1 if TOTAL else K + 1
     tile = tl.program_id(0)
     split = tl.program_id(1)
     col = tile * BC + tl.arange(0, BC)
@@ -39,7 +44,7 @@ def _gate_partials(
         valid = (row[:, None] < ROWS) & (col[None, :] < D)
         x = tl.load(H + ptrs, valid, 0)
         z = tl.load(
-            DZ + row[:, None].to(tl.int64) * (K + 1) + controls[None, :],
+            DZ + row[:, None].to(tl.int64) * stride + START + controls[None, :],
             (row[:, None] < ROWS) & (controls[None, :] < K),
             0.0,
         )
@@ -47,7 +52,7 @@ def _gate_partials(
         if tile == 0:
             biases += tl.sum(z, 0)
         # Weight gradients use dz * inverse RMS.
-        gate_inv = tl.load(DZ + row.to(tl.int64) * (K + 1) + K, row < ROWS, 0.0)
+        gate_inv = tl.load(DZ + row.to(tl.int64) * stride + (stride - 1), row < ROWS, 0.0)
         z = z * gate_inv[:, None]
         hi = z.to(tl.bfloat16)
         lo = (z - hi.to(tl.float32)).to(tl.bfloat16)
@@ -136,15 +141,13 @@ class Read(torch.autograd.Function):
                        d, k, triton.next_power_of_2(d), GATE_EPS, True, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
-        # Each tile carries the same inverse RMS in its final column.
         splits = triton.cdiv(rows, 256)
         parts, biases = [], []
-        for chunk in dz[:, :k].split(16, dim=1):
-            width = chunk.size(1)
-            packed = dz if k == width else torch.cat((chunk, dz[:, k:]), dim=1)
+        for start in range(0, k, 16):
+            width = min(16, k - start)
             pw = weight.new_empty((splits, width, d))
             pb = weight.new_empty((splits, width))
-            _gate_partials[(triton.cdiv(d, 64), splits)](h, packed, pw, pb, rows, d, width, 256, 32, 64)
+            _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, rows, d, width, 256, 32, 64, start, k)
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
@@ -184,7 +187,7 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
         tl.store(HN + idx, x, mask)
 
     if K != 3:
-        groups: tl.constexpr = K - 4
+        groups: tl.constexpr = 16 if K == 21 else K - 4
         # Slot 3 is activated in Read. Keep both trained gate layouts.
         group = lane // (D // groups)
         if ETA_FIRST:
@@ -195,11 +198,27 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
             z = tl.load(C + c + slot, mask, 0.)
             beta = tl.where(group == 0, z, tl.sigmoid(z))
             eta = tl.sigmoid(tl.load(C + c + 4))
-        if not BWD:
-            # Match the four-band kernel's rounding order before the BF16 store.
-            tl.store(MN + idx, tl.fma(beta, m, eta * step), mask)
-        else:
+        if BWD:
             gm = tl.load(GM + idx, mask, 0.).to(tl.float32)
+        if not BWD or K == 21:
+            candidate = tl.fma(beta, m, eta * step)
+        if K == 21:
+            # Project the entire candidate against the unrounded new position.
+            strength = tl.sigmoid(tl.load(C + c + 20))
+            xx, xy = tl.reduce((x * x, x * candidate), 0, _pair)
+            inv = 1. / tl.where(xx > 0., xx, 1.)
+            radial = xy * inv
+            if BWD:
+                dot = tl.sum(gm * x, 0)
+                tl.store(DC + c + 20, -radial * dot * strength * (1. - strength))
+                # x = h + step and candidate = beta*m + eta*step both depend on step.
+                dh -= strength * (radial * gm + (dot * inv) * (candidate - 2. * radial * x))
+                gm -= (strength * dot * inv) * x
+            else:
+                candidate -= (strength * radial) * x
+        if not BWD:
+            tl.store(MN + idx, candidate, mask)
+        else:
             dm = beta * gm
             ds = dh + eta * gm
             deta = tl.sum(step * gm, 0)
@@ -242,7 +261,8 @@ class Write(torch.autograd.Function):
     def forward(ctx, h, m, force, controls, eta_first):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d, k = h.size(-1), controls.size(-1)
-        if k not in (3, 5, 8, 20) or (k != 3 and d % (k - 4)):
+        groups = 16 if k == 21 else k - 4
+        if k not in (3, 5, 8, 20, 21) or (k != 3 and d % groups) or (k == 21 and eta_first):
             raise ValueError("Invalid Momentum control count or group width")
         ctx.grid = (h.numel() // d,)
         ctx.sizes = d, k, triton.next_power_of_2(d), eta_first

@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "35988450a9a79bdbb32c3ef220c4ef21829792da85d31f477c847ef107223df9",
+    "method_source_hash": "519876545dac99839922962bf2f7eb459906746766fae56070b43fe2256cf22e",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4679759805.481871,
     "relative_error": 0.0015755249277285,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/memres-momentum-fp32-scales/memres_g1_momentum.json"
+    "cost_record": "../../evidence/costs/velres-projection-20261224/memres_g1_momentum.json"
   }
 }

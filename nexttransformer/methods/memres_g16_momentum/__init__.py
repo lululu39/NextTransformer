@@ -36,9 +36,15 @@ def reference_write(h, memory, force, controls, eta_first):
     perp, par = controls[..., 1:3].split(1, -1)
     along = (f * m).mean(-1, keepdim=True) / m.square().mean(-1, keepdim=True).clamp_min(1e-12)
     step = perp * f + ((par - perp) * along) * m
-    x = (h.to(step.dtype) + step).to(h.dtype)
+    position = h.to(step.dtype) + step
+    x = position.to(h.dtype)
     if controls.size(-1) == 3:
         return x, None
+    # The projected G16 variants append a single logit to the 20 native controls.
+    projected = controls.size(-1) == 21
+    if projected:
+        strength = controls[..., -1:].sigmoid()
+        controls = controls[..., :-1]
     if eta_first:
         eta = controls[..., 3:4]
         beta = controls[..., 4:].sigmoid()
@@ -46,24 +52,36 @@ def reference_write(h, memory, force, controls, eta_first):
         beta = torch.cat((controls[..., 3:4], controls[..., 5:].sigmoid()), -1)
         eta = controls[..., 4:5].sigmoid()
     prior = m * beta.repeat_interleave(h.size(-1) // beta.size(-1), -1)
-    return x, (prior + eta * step).to(memory.dtype)
+    candidate = prior + eta * step
+    if projected:
+        xx = position.square().sum(-1, keepdim=True)
+        radial = (candidate * position).sum(-1, keepdim=True) / torch.where(xx > 0, xx, 1.)
+        candidate = candidate - strength * radial * position
+    return x, candidate.to(memory.dtype)
 
 
 class MomentumSite(nn.Module):
     """One sublayer. An empty retention tuple selects the final position-only write."""
 
-    def __init__(self, width, rates=(), static_beta=False):
+    def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False):
         super().__init__()
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
+        if project and (len(rates) != 16 or static_beta):
+            raise ValueError("The projection uses the dynamic G16 layout")
+        if readout and rates:
+            raise ValueError("Only the final position-only site can read velocity into the output")
+        self.project = project
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
-        rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates))
+        rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates)) + int(project)
         self.mu = nn.Parameter(torch.empty(1))
         self.steps = nn.Parameter(torch.empty(2))
         self.token_weight = nn.Parameter(torch.empty(rows, width))
         self.mix_scales = nn.Parameter(torch.empty(3 if rates else 2))
         if rates:
-            self.write_bias = nn.Parameter(torch.empty(1 + len(rates)))
+            self.write_bias = nn.Parameter(torch.empty(1 + len(rates) + int(project)))
+        if readout:
+            self.gamma = nn.Parameter(torch.empty(1))
         self.reset_parameters()
 
     @property
@@ -78,9 +96,13 @@ class MomentumSite(nn.Module):
         self.steps.fill_(math.log(math.expm1(.05)))
         self.token_weight.zero_()
         self.mix_scales.fill_(.01)
+        if hasattr(self, "gamma"):
+            self.gamma.zero_()
         if self.rates:
             logits = [math.log(p / (1. - p)) for p in self.rates]
             logits.insert(0 if self.eta_first else 1, 0.)
+            if self.project:
+                logits.append(0.)  # sigmoid(0) = 0.5
             self.write_bias.copy_(self.write_bias.new_tensor(logits))
 
     def forward(self, h, memory, *, for_write=False):
@@ -122,7 +144,11 @@ class MomentumSite(nn.Module):
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Write
             write = Write.apply
-        return write(h, memory, force, controls, self.eta_first)
+        position, next_memory = write(h, memory, force, controls, self.eta_first)
+        if hasattr(self, "gamma"):
+            # The final FFN has no velocity write. ReferenceLM._readout owns the final RMSNorm.
+            position = (position + self.gamma * memory).to(position.dtype)
+        return position, next_memory
 
 
 def _embedding_reset_by_shell():
@@ -132,6 +158,8 @@ def _embedding_reset_by_shell():
 class GroupMomentum(ReferenceLM):
     rates = FOUR_BAND
     static_beta = False
+    project_velocity = False
+    velocity_readout = False
 
     def __init__(self, config):
         super().__init__(config)
@@ -142,7 +170,9 @@ class GroupMomentum(ReferenceLM):
                 module.reset_parameters = _embedding_reset_by_shell
         count = 2 * len(self.transformer.h)
         self.residual_maps = nn.ModuleList(
-            MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta)
+            MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta,
+                         project=self.project_velocity and i < count - 1,
+                         readout=self.velocity_readout and i == count - 1)
             for i in range(count)
         )
 
