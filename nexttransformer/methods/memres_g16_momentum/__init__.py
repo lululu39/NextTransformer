@@ -88,18 +88,20 @@ class MomentumSite(nn.Module):
         use_cuda = h.is_cuda and h.dtype == torch.bfloat16
         fuse = (for_write and use_cuda and self.training and torch.is_grad_enabled()
                 and memory.dtype == h.dtype and memory is not h and h.numel() > 0)
-        scales = [self.mix_scales[:1], self.mix_scales[1:2].expand(2)]
+        # Sum gradients of shared scales in FP32 before rounding back to BF16.
+        mix = self.mix_scales.float() if fuse else self.mix_scales
+        scales = [mix[:1], mix[1:2].expand(2)]
         biases = [self.mu, self.steps]
         if self.rates:
             count = self.token_weight.size(0) - 3
-            scales.append(self.mix_scales[2:].expand(count))
+            scales.append(mix[2:].expand(count))
             biases.append(self.write_bias[:count])
         scale = torch.cat(scales)[:, None]
         bias = torch.cat(biases)
         if fuse:
             from .fused_backward import ReadForWrite
             # BF16-sharded sites also form the control projection in FP32.
-            weight = self.token_weight.float() * scale.float()
+            weight = self.token_weight.float() * scale
             q, controls, h, memory = ReadForWrite.apply(h, memory, weight.contiguous(), bias.float())
         else:
             weight = self.token_weight * scale

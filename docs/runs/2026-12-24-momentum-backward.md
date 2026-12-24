@@ -41,9 +41,18 @@ The integrated default was tested against the previous implementation on eight H
 
 ## Sharing the kernel across Momentum presets
 
-The [shared path](../../nexttransformer/methods/memres_g16_momentum/README.md#shared-training-path) supports the 3, 4, 5, 8 and 20 projected control rows used by the five presets, including terminal sites. It handles partial 128-channel tiles. The [latest calibration](../../evidence/costs/memres-momentum-shared/summary.json) preserves model shapes, parameter counts and theoretical FLOPs. The timing figures above apply only to the benchmarked dynamic G16 shapes.
+The [shared path](../../nexttransformer/methods/memres_g16_momentum/README.md#shared-training-path) supports the 3, 4, 5, 8 and 20 projected control rows used by the five presets, including terminal sites. It handles partial 128-channel tiles. The [shared-path calibration](../../evidence/costs/memres-momentum-shared/summary.json) preserves model shapes, parameter counts and theoretical FLOPs. The timing figures above apply only to the benchmarked dynamic G16 shapes.
 
 After the change to the shared entry point, an eight-rank replay with the four-band 8K checkpoint counted 46 fused backward calls including the terminal FFN. All logits, losses and 395 gradient tensors matched the preceding implementation bitwise. An isolated FSDP test of the same entry point with the native d1024 MoE FFN reproduced every ordered Top-4 route over 262,144 synthetic tokens. This check covers the branch interface. It does not add a new MoE training configuration.
+
+## BF16 scale gradients
+
+The [shared read](../../nexttransformer/methods/memres_g16_momentum/__init__.py) now promotes each shared modulation scale to FP32 before expanding it over projection rows. This lets backward sum the row contributions in FP32 and round once when returning to the BF16 parameter. Promoting after expansion rounded individual contributions before summing. The [updated calibration](../../evidence/costs/memres-momentum-fp32-scales/summary.json) keeps the same parameter and FLOP counts.
+
+The eight-H100 synthetic FSDP check used one native d1024 MoE FFN with 256 experts, Top-4 routing, BF16 parameters and FP32 reduction. Every rank used 8 × 4,096 tokens, with fixed seeds 42 for the model and 492 + rank for inputs. Measurements pool FP64 inner products and squared norms across ranks.
+
+- Holding the FFN output and the gradient entering the read fixed isolated the residual. The prior late cast reproduced a 0.075176% parameter gradient error, entirely in `mix_scales`. With early promotion, both input gradients and all 15 parameter gradients matched bitwise.
+- Three unmodified FFN replays on the same inputs gave pooled parameter gradient relative L2 error 0.000578% and cosine 0.999999999983. Repeated reference runs gave 0.000561% and 0.999999999984. The lowest individual parameter tensor cosine in the fused comparison was 0.998884 for the two-element `site.steps` tensor. All ordered expert routes matched. Bitwise equality applies to the controlled check only.
 
 ## Reproduction
 

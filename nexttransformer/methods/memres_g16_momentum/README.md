@@ -1,6 +1,6 @@
 # Full-displacement Momentum
 
-[Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum-shared/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)
+[Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum-fp32-scales/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)
 
 Each token carries a position h and a memory m, both of width D. The position starts at the native smear output and memory starts at zero. Attention and MLP sublayers share the update rule and have separate parameters.
 

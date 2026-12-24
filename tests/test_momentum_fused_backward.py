@@ -7,7 +7,7 @@ import torch
 
 from nexttransformer.methods.memres_g16_momentum import FOUR_BAND, MomentumSite
 from nexttransformer.methods.memres_g16_momentum.fused_backward import ReadForWrite, read_for_write
-from nexttransformer.methods.memres_g16_momentum.kernels import Write
+from nexttransformer.methods.memres_g16_momentum.kernels import Read, Write
 from nexttransformer.models.config import debug_config
 from nexttransformer.models.lm import build_model
 
@@ -95,3 +95,45 @@ def test_model_dispatch(method):
         assert fused.call_count == 0
         model(ids, ids.roll(-1, 1)).backward()
         assert fused.call_count == 2 * config.n_layer
+
+
+@pytest.mark.parametrize("rates,static", [
+    ((), False), ((.75,), False), ((.2, .4, .6, .8), False),
+    (FOUR_BAND, False), (FOUR_BAND, True),
+])
+def test_bf16_scale_reduction(rates, static):
+    """BF16-sharded scales must sum over their projection rows in FP32."""
+    torch.manual_seed(42)
+    site = MomentumSite(1024, rates, static_beta=static).to(device="cuda", dtype=torch.bfloat16)
+    h, m, f = [torch.randn(257, 1024, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+               for _ in range(3)]
+    with torch.no_grad():
+        site.token_weight.normal_(std=.035)
+        site.mu.fill_(.28)
+        site.steps[1].add_(.52)
+        site.mix_scales.fill_(.11)
+    seeds = (torch.randn_like(h), torch.randn_like(m))
+
+    def evaluate(fused):
+        if fused:
+            x, mem = site.step(h, m, torch.mul, f)
+        else:
+            # Match the MoE reference: promote each shared scalar before broadcasting.
+            scales = site.mix_scales.float()
+            rows = [scales[:1], scales[1:2].expand(2)]
+            biases = [site.mu, site.steps]
+            if rates:
+                count = 1 if static else 1 + len(rates)
+                rows.append(scales[2:].expand(count))
+                biases.append(site.write_bias[:count])
+            weight = site.token_weight.float() * torch.cat(rows)[:, None]
+            q, c = Read.apply(h, m, weight, torch.cat(biases).float())
+            if static:
+                c = torch.cat((c, site.write_bias[1:].expand(h.size(0), -1)), -1)
+            x, mem = Write.apply(h, m, q * f, c, site.eta_first)
+        outputs = (x, mem) if rates else (x,)
+        grads = torch.autograd.grad(outputs, (h, m, f, *site.parameters()), seeds[:len(outputs)])
+        return (*outputs, *grads)
+
+    for a, b in zip(evaluate(False), evaluate(True), strict=True):
+        assert torch.equal(a, b)
