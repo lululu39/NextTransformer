@@ -1,4 +1,4 @@
-"""Opt-in backward for the full-width dynamic G16 read, for benchmark use.
+"""Fused backward for dynamic G16 Momentum training.
 
 The existing forward and write stay unchanged. Pass the returned state views
 to the write so its gradients reach the same backward as the lookahead.
@@ -96,9 +96,12 @@ def _bias(DZ, PB, N):
     tl.store(PB + split * 20 + k, biases, k < 20)
 
 
-class _ReadForWrite(torch.autograd.Function):
+class ReadForWrite(torch.autograd.Function):
     @staticmethod
     def forward(ctx, h, m, w, b):
+        if (m.shape != h.shape or w.shape != (20, h.size(-1)) or b.shape != (20,)
+                or m.device != h.device or w.device != h.device or b.device != h.device):
+            raise ValueError("G16 states and projection must share a device and matching dimensions")
         h, m = h.contiguous(), m.contiguous()
         d = h.size(-1)
         n = h.numel() // d
@@ -129,19 +132,5 @@ class _ReadForWrite(torch.autograd.Function):
 
 
 def read_for_write(site, h, m):
-    """Return q, controls, h_write, m_write. The two state outputs feed Write.apply.
-
-    For BF16-sharded sites, form the control projection in FP32, as in the
-    MoE connection path. Other sites and the terminal FFN use the regular read.
-    """
-    d = h.size(-1)
-    if (not h.is_cuda or h.dtype != torch.bfloat16 or m.dtype != h.dtype
-            or d not in (1024, 1536) or site.token_weight.shape != (20, d)
-            or h is m or not h.numel()):
-        return (*site(h, m), h, m)
-    if m.shape != h.shape or m.device != h.device or site.token_weight.device != h.device:
-        raise ValueError("G16 states and projection must share a device and matching dimensions")
-    scales = site.mix_scales.float()
-    w = site.token_weight.float() * torch.cat((scales[:1], scales[1:2].expand(2), scales[2:].expand(17)))[:, None]
-    bias = torch.cat((site.mu, site.steps, site.write_bias)).float()
-    return _ReadForWrite.apply(h, m, w.contiguous(), bias)
+    """Read the branch input, controls and state views for a paired write."""
+    return site(h, m, for_write=True)

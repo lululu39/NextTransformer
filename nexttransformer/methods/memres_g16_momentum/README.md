@@ -1,6 +1,6 @@
 # Full-displacement Momentum
 
-[Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)
+[Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum-fused/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)
 
 Each token carries a position h and a memory m, both of width D. The position starts at the native smear output and memory starts at zero. Attention and MLP sublayers share the update rule and have separate parameters.
 
@@ -38,6 +38,8 @@ The [December 24 archive](https://github.com/lululu39/NextTransformer/tree/37da6
 
 On eight H100s, the shared implementation matched the archived G16 initialization across 398 parameter tensors and nine optimizer groups. The original 8K checkpoint loaded strictly. Logits and cross-entropy matched bitwise for eight sequences of 2,048 tokens. A capped variable-length CORE-22 check was followed by an FSDP backward on 256 tokens per rank. Loss and the gradients of all 395 trainable tensors matched bitwise. At widths 128 and 1,536, direct comparisons also covered the gate layouts for G1, G4, G16, Static and the terminal FFN. The five configurations retain their parameter counts and calibrated training FLOPs.
 
-## Optional backward experiment
+## Training backward
 
-The [eight-H100 benchmark](../../../docs/runs/2026-12-24-momentum-backward.md) tests a fused backward for Dense and MoE input shapes. The normal training path stays unchanged.
+New four-band G16 and G16 Uniform runs use the [fused backward](./fused_backward.py) during CUDA BF16 training with gradients enabled at widths 1,024 and 1,536. The model passes the state views returned by each read into its matching write. This lets the read combine both gradient paths using the original BF16 rounding order.
+
+Evaluation, the final FFN and the G1, G4 and G16 Static controls retain the regular read. The [benchmark](../../../docs/runs/2026-12-24-momentum-backward.md) measures the residual module separately. Existing runs remain pinned to their training revisions.

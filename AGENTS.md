@@ -35,6 +35,9 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
   memory with a token-dependent rate initialized at 0.5. Each of the 16
   dynamic retention gates reads all channels. Initialize four consecutive
   gates at each of 0.2, 0.4, 0.6 and 0.8.
+  Use the fused backward for new four-band and uniform dynamic G16 training
+  on supported BF16 CUDA shapes. Keep the original pinned code for existing
+  runs and resumes, including four-band run `a1023078` at `649713d`.
   Keep G16 Uniform, G1, G4 and G16 Static as named controls. See the
   [method guide and experiment archive](nexttransformer/methods/memres_g16_momentum/README.md).
 - [Flat](configs/residual/chordres_flat.json), Chord and MH-Chord remain

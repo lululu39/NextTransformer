@@ -83,22 +83,34 @@ class MomentumSite(nn.Module):
             logits.insert(0 if self.eta_first else 1, 0.)
             self.write_bias.copy_(self.write_bias.new_tensor(logits))
 
-    def forward(self, h, memory):
+    def forward(self, h, memory, *, for_write=False):
+        """Return the state views as well when the caller will perform a residual write."""
+        use_cuda = h.is_cuda and h.dtype == torch.bfloat16
+        fuse = (for_write and use_cuda and self.training and torch.is_grad_enabled()
+                and not self.eta_first and h.size(-1) in (1024, 1536)
+                and memory.dtype == h.dtype and memory is not h and h.numel() > 0)
         scales = [self.mix_scales[:1], self.mix_scales[1:2].expand(2)]
         biases = [self.mu, self.steps]
         if self.rates:
             count = self.token_weight.size(0) - 3
             scales.append(self.mix_scales[2:].expand(count))
             biases.append(self.write_bias[:count])
-        weight = self.token_weight * torch.cat(scales)[:, None]
+        scale = torch.cat(scales)[:, None]
+        bias = torch.cat(biases)
+        if fuse:
+            from .fused_backward import ReadForWrite
+            # BF16-sharded sites also form the control projection in FP32.
+            weight = self.token_weight.float() * scale.float()
+            return ReadForWrite.apply(h, memory, weight.contiguous(), bias.float())
+        weight = self.token_weight * scale
         read = reference_read
-        if h.is_cuda and h.dtype == torch.bfloat16:
+        if use_cuda:
             from .kernels import Read
             read = Read.apply
-        q, controls = read(h, memory, weight, torch.cat(biases))
+        q, controls = read(h, memory, weight, bias)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
-        return q, controls
+        return (q, controls, h, memory) if for_write else (q, controls)
 
 
 def _embedding_reset_by_shell():
@@ -136,12 +148,12 @@ class GroupMomentum(ReferenceLM):
             ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
             window = self._window(i, depth)
             attn, mlp = self.residual_maps[2 * i], self.residual_maps[2 * i + 1]
-            q, controls = attn(h, memory)
+            q, controls, h, memory = attn(h, memory, for_write=True)
             force = layer.attn(q, ve, cos_sin, window, None)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
             h, memory = write(h, memory, force, controls, attn.eta_first)
-            q, controls = mlp(h, memory)
+            q, controls, h, memory = mlp(h, memory, for_write=True)
             h, memory = write(h, memory, layer.mlp(q), controls, mlp.eta_first)
         return h, None
 
