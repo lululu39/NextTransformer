@@ -3,7 +3,7 @@ title: Model zoo
 description: Every method in NextTransformer, by family.
 ---
 
-NextTransformer has 49 model cards in seven families. Every method runs in the same shell and is calibrated to
+NextTransformer has 90 model cards in seven families. Every method runs in the same shell and is calibrated to
 the same training compute. Open a method in the [observatory](https://interactive-active-ai.github.io/NextTransformer/#atlas) for its architecture diagram, curves and
 model card; "registered" methods have a card and a configuration but no published run, and "arena only" results are
 shown in the [arena](https://interactive-active-ai.github.io/NextTransformer/#arena), not on the leaderboard.
@@ -16,9 +16,11 @@ shown in the [arena](https://interactive-active-ai.github.io/NextTransformer/#ar
 | Looped | Huginn · Recurrent-depth (`huginn`) | [Scaling up Test-Time Compute with Latent Reasoning: A Recurrent Depth Approach](https://arxiv.org/abs/2502.05171) | published |
 | Looped | Ouro · LoopLM (`ouro`) | [Scaling Latent Reasoning via Looped Language Models](https://arxiv.org/abs/2510.25741) | published |
 | Looped | DeepLoop (`deeploop`) | [DeepLoop · v2](https://arxiv.org/abs/2607.13491v2) | published |
+| Looped | Parcae · Spectral-constrained injection (`parcae`) | [Parcae: Scaling Laws For Stable Looped Language Models](https://arxiv.org/abs/2604.12946) | published |
 | Looped | Mixture-of-Recursions · MoR (`mor`) | [Mixture-of-Recursions: Learning Dynamic Recursive Depths for Adaptive Token-Level Computation](https://arxiv.org/abs/2507.10524) | published |
 | Looped | LoopFormer-Fixed2 (`loopformer`) | [LoopFormer: Elastic-Depth Looped Transformers for Latent Reasoning via Shortcut Modulation](https://arxiv.org/abs/2602.11451) | published |
 | Looped | Circle Loop (`circle`) | Circle Loop · method specification | published |
+| Looped | Hyperloop (`hyperloop`) | [Hyperloop Transformers](https://arxiv.org/abs/2604.21254) | published |
 | Sparse | DeepSeek Sparse Attention · DSA (`dsa`) | [DeepSeek-V3.2-Exp · DeepSeek Sparse Attention](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/DeepSeek_V3_2.pdf) | published |
 | Sparse | Qwen Sparse Attention · QSA (`qsa`) | [Qwen3.8-Next technical report · §2.1.2 QSA](https://arxiv.org/html/2608.30320v1#S2.SS1.SSS2) | published |
 | Sparse | Native Sparse Attention · NSA (`nsa`) | [Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention](https://arxiv.org/abs/2502.11089) | published |
@@ -31,14 +33,52 @@ shown in the [arena](https://interactive-active-ai.github.io/NextTransformer/#ar
 | Linear | RetNet · Retention (`retnet`) | [Retentive Network: A Successor to Transformer for Large Language Models](https://arxiv.org/abs/2307.08621) | published |
 | Linear | ELU-Norm (`elu_qknorm`) | [Transformers are RNNs: Fast Autoregressive Transformers with Linear Attention](https://arxiv.org/abs/2006.16236) | published |
 | Linear | Gated DeltaNet · GDN (`gdn`) | [Gated Delta Networks: Improving Mamba2 with Delta Rule](https://arxiv.org/abs/2412.06464) | published |
+| Linear | Lightning Attention · Lightning (`lightning`) | [MiniMax-01: Scaling Foundation Models with Lightning Attention](https://arxiv.org/abs/2501.08313) | published |
+| Linear | RWKV-7 (`rwkv7_adamw`) | [RWKV-7 "Goose" with Expressive Dynamic State Evolution](https://arxiv.org/abs/2503.14456) | published |
 | Residual | Standard Residual (`residual_standard`) | [Identity Mappings in Deep Residual Networks](https://arxiv.org/abs/1603.05027) | published |
 | Residual | Block Attention Residuals · AttnRes (`attnres`) | [Attention Residuals](https://arxiv.org/abs/2603.15031) | published |
+| Residual | Block AttnRes without attention value embeddings (`attnres_no_ve`) | [Attention Residuals](https://arxiv.org/abs/2603.15031) | registered |
 | Residual | Hyper-Connections · HC (`hc`) | [Hyper-Connections](https://arxiv.org/abs/2409.19606) | published |
 | Residual | Manifold-Constrained Hyper-Connections · mHC (`mhc`) | [mHC: Manifold-Constrained Hyper-Connections](https://arxiv.org/abs/2512.24880) | published |
 | Residual | MSAR (`msar`) | [Multi-Stream Attention Residuals](https://arxiv.org/abs/2610.13630) | published |
 | Residual | AttnRes-Canon (`attnres_full_canon_abcd`) | [Physics of Language Models: Part 4.1, Architecture Design and the Magic of Canon Layers](https://arxiv.org/abs/2512.17351) | published |
 | Residual | SimpleHC (`simplehc`) | [On the Design of Hyper-Connections: Simplification, Stability, and Scalability](https://arxiv.org/abs/2611.05984) | published |
 | Residual | N-gram AttnRes-Canon (`ngram_canon_attnres`) | [Conditional Memory via Scalable Lookup: A New Axis of Sparsity for Large Language Models](https://arxiv.org/abs/2601.07372) | arena only |
+| Residual | ButterflyRes (`butterfly_res`) | [ButterflyRes: Orthogonal Multi-Stream Residual Working Memory](https://github.com/yanghu819/butterflyres) | published |
+| Residual | Ambient-velocity Chord with token lookup (`chordres_ambient_lookup`) |  | registered |
+| Residual | Ambient-velocity Chord with projected h0 (`chordres_ambient_projected_h0`) |  | registered |
+| Residual | Ambient-velocity Chord with zero initial velocity (`chordres_ambient_zero`) |  | registered |
+| Residual | Chord with a force-amplitude position step (`chordres_force_amplitude_step`) |  | registered |
+| Residual | Chord with a full-force-vector position gate (`chordres_force_vector_step`) |  | registered |
+| Residual | ChordRes with terminal lookahead (`chordres_head_lookahead`) |  | registered |
+| Residual | Position-only ChordRes with unrestricted token controls (`chordres_honly_free`) |  | registered |
+| Residual | Native-zero Chord with learned modulation scales (`chordres_honly_mhc_mix`) |  | registered |
+| Residual | Position-only Chord with original scalar constraints (`chordres_honly_scalar_recipe`) |  | registered |
+| Residual | H-only Chord with one position step and one velocity gate (`chordres_honly_single_step`) |  | registered |
+| Residual | Static three-gain Chord with small h-only corrections (`chordres_honly_small_dynamic`) |  | registered |
+| Residual | Joint-RMS ChordRes with bounded controls (`chordres_joint_gate_bounded`) |  | registered |
+| Residual | ChordRes from rest, without attention value embeddings (`chordres_no_ve_save_force`) |  | registered |
+| Residual | Static ChordRes with a raw branch target (`chordres_raw_force`) |  | registered |
+| Residual | Soft-force Chord with initial tangent velocity from h0 (`chordres_soft_force_h0_velocity`) |  | registered |
+| Residual | Soft-force tangent Chord from rest with six static controls (`chordres_soft_force_static_zero`) |  | registered |
+| Residual | Static six-control tangent Chord from rest without attention VE (`chordres_soft_force_static_zero_no_ve`) |  | registered |
+| Residual | Soft-force Chord with token-indexed initial velocity (`chordres_soft_force_token_velocity`) |  | registered |
+| Residual | Zero-start soft-force tangent Chord without attention VE (`chordres_soft_force_zero_no_ve`) |  | registered |
+| Residual | Token-dependent ChordRes (`chordres_token_controls`) |  | registered |
+| Residual | Token-dependent ChordRes with joint gate RMSNorm (`chordres_token_controls_joint_rms`) |  | registered |
+| Residual | Token-dependent ChordRes with RMS-normalized gate velocity (`chordres_token_controls_vnorm`) |  | registered |
+| Residual | Chord with update-based soft-normalized forces (`chordres_update_soft_force`) |  | registered |
+| Residual | Static ChordRes with a direct VE impulse (`chordres_ve_impulse`) |  | registered |
+| Residual | ChordRes retaining turns at attention VE sites (`chordres_ve_turn`) |  | registered |
+| Residual | Static ChordRes with unit VE velocity writes (`chordres_ve_unit_impulse`) |  | registered |
+| Residual | ChordRes with three velocity gains (`chordres_velocity_gains`) |  | registered |
+| Residual | ChordRes with learned token velocity and saved forces (`chordres_vembed_save_force`) |  | registered |
+| Residual | ChordRes from rest (`chordres_zero`) |  | registered |
+| Residual | ChordRes from rest with saved forces (`chordres_zero_save_force`) |  | registered |
+| Residual | Nanochat-style mHC without attention value embeddings (`mhc_nanochat_no_ve`) | [mHC: Manifold-Constrained Hyper-Connections](https://arxiv.org/abs/2512.24880) | registered |
+| Residual | mHC with nanochat routing and readout (`mhc_nanochat_readout`) | [mHC: Manifold-Constrained Hyper-Connections](https://arxiv.org/abs/2512.24880) | registered |
+| Residual | Official mHC without attention VE (`mhc_official_no_ve`) | [mHC: Manifold-Constrained Hyper-Connections](https://arxiv.org/abs/2512.24880) | registered |
+| Residual | Standard Residual without attention VE (`residual_standard_no_ve`) | [Identity Mappings in Deep Residual Networks](https://arxiv.org/abs/1603.05027) | registered |
 | Hybrid | Hybrid GDN + MHA 3:1 (`gdn_hybrid`) | [Gated Delta Networks: Improving Mamba2 with Delta Rule](https://arxiv.org/abs/2412.06464) | published |
 | Hybrid | Hybrid GDN + MHA 1:1 (`gdn_hybrid_swa`) | [Gated Delta Networks: Improving Mamba2 with Delta Rule](https://arxiv.org/abs/2412.06464) | published |
 | Hybrid | Hybrid GDN + SWA (`gdn_hybrid_swa512`) | [Gated Delta Networks: Improving Mamba2 with Delta Rule](https://arxiv.org/abs/2412.06464) | published |
@@ -58,6 +98,7 @@ shown in the [arena](https://interactive-active-ai.github.io/NextTransformer/#ar
 | Others | Static ShortConv · MLP output (`sconv_out`) | [Introducing Inkling](https://thinkingmachines.ai/news/introducing-inkling/) | published |
 | Others | Dynamic-KV ShortConv · MLP output (`sconv_dynamic_out`) | [Inkling 2 Small](https://thinkingmachines.ai/news/inkling-2-small/) | published |
 | Others | Gated AttnRes-Canon (`canon_depth_lab`) | [Gated Attention for Large Language Models: Non-linearity, Sparsity, and Attention-Sink-Free](https://arxiv.org/abs/2505.06708) | arena only |
-| Others | Hydra (`hydra`) | [Over-Tokenized Transformer: Vocabulary is Generally Worth Scaling](https://arxiv.org/abs/2501.16975) | published |
+| Others | Hydra (`hydra`) | [Over-Tokenized Transformer: Vocabulary is Generally Worth Scaling](https://arxiv.org/abs/2501.16975) | arena only |
+| Others | Standalone Canon layers A–D (`canon_abcd`) | [Physics of Language Models: Part 4.1, Architecture Design and the Magic of Canon Layers](https://arxiv.org/abs/2512.17351) | published |
 
 See the [configuration reference](../configurations/) for training configurations. Add your own as a [plugin](../../guides/plugins/).

@@ -44,7 +44,7 @@ def configuration(method, track_name):
 
 
 def measure(method, track_name, resources, micro_batch, rank, world, device, *, warmup=WARMUP, steps=MEASURED,
-            debug=False, offload_activations=False):
+            debug=False, offload_activations=False, speedups=None):
     config, admitted = configuration(method, track_name)
     if debug:
         config = config.debug()
@@ -59,8 +59,18 @@ def measure(method, track_name, resources, micro_batch, rank, world, device, *, 
     rows = Rows(directory(resources) / "train.bin", config.sequence_len)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
+    dynamic = hasattr(model, "cumulative_flops")
+    if dynamic:
+        if debug:
+            cost = model.measure_cost(config, tokens=4, seed=0)
+        else:
+            _, calibration = load_config(config_path(method, track_name))
+            from moe.spec import REPO
+            cost = json.loads((REPO / calibration["cost_record"]).read_text())
     times = []
     for step in range(warmup + steps):
+        if dynamic and step == warmup:
+            warmup_cost = model.cumulative_flops(warmup * rows_per_update * config.sequence_len, cost)
         started = time.perf_counter()
         update(model, opt, rows, step, schedule(step, track), rank, world, rows_per_update, micro_batch,
                accumulation, device, offload_activations=offload_activations)
@@ -75,13 +85,16 @@ def measure(method, track_name, resources, micro_batch, rank, world, device, *, 
         seconds = value.item()
     tokens = rows_per_update * config.sequence_len
     flops = compute.analytic(config)["total"] if method == "baseline" or debug else _recorded_flops(config)
+    if dynamic:
+        measured_cost = model.cumulative_flops((warmup+steps) * tokens, cost) - warmup_cost
+        flops = measured_cost / (steps * tokens)
     result = dict(method=method, track=track_name, admitted=admitted, model_hash=config.fingerprint,
                   seconds_per_update=seconds, tokens_per_second=tokens / seconds,
                   tokens_per_second_per_device=tokens / seconds / world, flops_per_token=flops,
                   mfu=flops * tokens / seconds / (world * PEAK_BF16_FLOPS) if device.type == "cuda" else None,
                   peak_memory_gib=torch.cuda.max_memory_allocated() / 2**30 if device.type == "cuda" else None,
                   micro_batch=micro_batch, world_size=world, warmup=warmup, measured=steps,
-                  offload_activations=offload_activations)
+                  offload_activations=offload_activations, speedups=speedups)
     del model, opt
     gc.collect()
     if device.type == "cuda":
@@ -103,16 +116,27 @@ def main(argv=None):
     p.add_argument("--resources", type=Path, required=True)
     p.add_argument("--micro-batch", type=int, default=8)
     p.add_argument("--offload-activations", action="store_true", help="hold large saved activations in host memory")
+    p.add_argument("--speedups", default=None, help="opt-in Flash Residuals MoE speedups (exact, fast, or comma list)")
     p.add_argument("--warmup", type=int, default=WARMUP)
     p.add_argument("--steps", type=int, default=MEASURED)
     p.add_argument("--debug", action="store_true")
     p.add_argument("--output", type=Path)
     args = p.parse_args(argv)
     methods = ["baseline", *[m for m in args.methods.split(",") if m and m != "baseline"]]
+    from moe import speedups as moe_speedups
+    if args.speedups:
+        try:
+            moe_speedups.selection(args.speedups)
+        except ValueError as exc:
+            p.error(str(exc))
     rank, world, device = initialize()
+    if args.speedups and device.type == "cuda":
+        moe_speedups.install(args.speedups)
+    else:
+        moe_speedups.uninstall()
     results = [measure(m, args.track, args.resources, args.micro_batch, rank, world, device,
                        warmup=args.warmup, steps=args.steps, debug=args.debug,
-                       offload_activations=args.offload_activations) for m in methods]
+                       offload_activations=args.offload_activations, speedups=args.speedups) for m in methods]
     base = results[0]["tokens_per_second"]
     for r in results:
         r["relative_throughput"] = r["tokens_per_second"] / base

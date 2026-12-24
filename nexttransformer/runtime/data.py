@@ -3,11 +3,11 @@
 The algorithm and tie order match nanochat.dataloader. Row generation never
 depends on microbatch size; each rank consumes the same rows per global update.
 """
-import copy
 import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import pyarrow.parquet as pq
 import torch
 
@@ -26,6 +26,32 @@ def data_inventory(data_dir):
 
 def inventory_fingerprint(inventory):
     return hashlib.sha256(json.dumps(inventory, separators=(',', ':')).encode()).hexdigest()
+
+
+def pack_buffer(buffer):
+    """Lossless checkpoint form of pending documents: flattened token ids and document lengths.
+
+    Token ids fit in int32, so a tensor copies and pickles far faster than a list of lists.
+    """
+    lengths = torch.tensor([len(document) for document in buffer], dtype=torch.int64)
+    tokens = (torch.cat([torch.tensor(document, dtype=torch.int32) for document in buffer]) if buffer
+              else torch.empty(0, dtype=torch.int32))
+    return {'tokens': tokens, 'lengths': lengths}
+
+
+def unpack_buffer(buffer):
+    """Document lists from packed form; checkpoints written before the tensor format are lists."""
+    if isinstance(buffer, list):
+        return [list(document) for document in buffer]
+    tokens, lengths = buffer['tokens'], buffer['lengths']
+    lengths = lengths.tolist() if torch.is_tensor(lengths) else list(lengths)
+    if not torch.is_tensor(tokens) or tokens.dtype != torch.int32 or sum(lengths) != tokens.numel():
+        raise ValueError('checkpointed data buffer is not a valid token tensor')
+    documents, start = [], 0
+    for length in lengths:
+        documents.append(tokens[start:start+length].tolist())
+        start += length
+    return documents
 
 
 def verify_resources(resources, data_dir=None):
@@ -59,10 +85,23 @@ class BestFitStream:
         self.buffer = []
         self.rows = 0
         self._loaded_key, self._texts = None, None
+        self._pq_idx, self._pf = None, None
+        self._len_arr = np.empty(max(buffer_size + tokenizer_batch_size, 16), dtype=np.int32)
+        self._len_count = 0
+        self._len_buf_id = id(self.buffer)
         self.identity = hashlib.sha256(json.dumps({
             'files': [(p.name, p.stat().st_size) for p in self.paths], 'rank':rank, 'world':world,
             'sequence_len': sequence_len, 'split':split, 'buffer':buffer_size,
             'tokenizer_batch_size':tokenizer_batch_size}, sort_keys=True).encode()).hexdigest()
+
+    def _sync_lengths(self):
+        n = len(self.buffer)
+        if n > self._len_arr.shape[0]:
+            self._len_arr = np.empty(max(n, self._len_arr.shape[0] * 2), dtype=np.int32)
+        if n:
+            self._len_arr[:n] = [len(doc) for doc in self.buffer]
+        self._len_count = n
+        self._len_buf_id = id(self.buffer)
 
     def _documents(self):
         c = self.cursor
@@ -70,12 +109,14 @@ class BestFitStream:
             if c['pq_idx'] >= len(self.paths):
                 c.update(pq_idx=0, rg_idx=self.rank, document_offset=0, epoch=c['epoch']+1)
             key = (c['pq_idx'], c['rg_idx'], c['epoch'])
-            pf = pq.ParquetFile(self.paths[c['pq_idx']]) if self._loaded_key != key else None
-            if pf is not None and c['rg_idx'] >= pf.num_row_groups:
-                c.update(pq_idx=c['pq_idx']+1, rg_idx=self.rank, document_offset=0)
-                continue
             if self._loaded_key != key:
-                self._texts = pf.read_row_group(c['rg_idx']).column('text').to_pylist()
+                if self._pq_idx != c['pq_idx'] or self._pf is None:
+                    self._pf = pq.ParquetFile(self.paths[c['pq_idx']])
+                    self._pq_idx = c['pq_idx']
+                if c['rg_idx'] >= self._pf.num_row_groups:
+                    c.update(pq_idx=c['pq_idx']+1, rg_idx=self.rank, document_offset=0)
+                    continue
+                self._texts = self._pf.read_row_group(c['rg_idx']).column('text').to_pylist()
                 self._loaded_key = key
             start = c['document_offset']
             batch = self._texts[start:start+self.tokenizer_batch_size]
@@ -84,36 +125,93 @@ class BestFitStream:
                 c.update(rg_idx=c['rg_idx']+self.world, document_offset=0)
             if batch: return batch
 
+    def _pop_best(self, remaining):
+        if self._len_count != len(self.buffer) or self._len_buf_id != id(self.buffer):
+            self._sync_lengths()
+        if len(self.buffer) < self.buffer_size:
+            bos = self.tokenizer.get_bos_token_id()
+            while len(self.buffer) < self.buffer_size:
+                encoded = self.tokenizer.encode(self._documents(), prepend=bos,
+                                                num_threads=self.tokenizer_threads)
+                if encoded:
+                    n = self._len_count
+                    k = len(encoded)
+                    self.buffer.extend(encoded)
+                    if n + k > self._len_arr.shape[0]:
+                        grown = np.empty(max(n + k, self._len_arr.shape[0] * 2), dtype=np.int32)
+                        grown[:n] = self._len_arr[:n]
+                        self._len_arr = grown
+                    self._len_arr[n:n + k] = [len(doc) for doc in encoded]
+                    self._len_count = n + k
+        n = self._len_count
+        arr = self._len_arr[:n]
+        masked = np.where((arr > 0) & (arr <= remaining), arr, 0)
+        best_idx = int(masked.argmax())
+        if masked[best_idx] == 0:
+            best_idx = int(arr.argmin())
+        doc = self.buffer.pop(best_idx)
+        if best_idx < n - 1:
+            self._len_arr[best_idx:n - 1] = self._len_arr[best_idx + 1:n]
+        self._len_count = n - 1
+        return doc
+
     def _row(self):
         capacity = self.sequence_len+1
         row = []
         while len(row) < capacity:
-            while len(self.buffer) < self.buffer_size:
-                self.buffer.extend(self.tokenizer.encode(self._documents(), prepend=self.tokenizer.get_bos_token_id(),
-                                                        num_threads=self.tokenizer_threads))
             remaining = capacity-len(row)
-            best_idx, best_len = -1, 0
-            for i, doc in enumerate(self.buffer):
-                if best_len < len(doc) <= remaining: best_idx, best_len = i, len(doc)
-            if best_idx < 0:
-                best_idx = min(range(len(self.buffer)), key=lambda i:len(self.buffer[i]))
-            row.extend(self.buffer.pop(best_idx)[:remaining])
+            row.extend(self._pop_best(remaining)[:remaining])
         self.rows += 1
         return row
 
+    def _fill_row(self, dest):
+        capacity = self.sequence_len+1
+        filled = 0
+        while filled < capacity:
+            remaining = capacity-filled
+            doc = self._pop_best(remaining)
+            take = len(doc) if len(doc) < remaining else remaining
+            dest[filled:filled+take] = doc[:take]
+            filled += take
+        self.rows += 1
+
+    def skip_rows(self, count):
+        """Advance `count` packed rows without copying tokens or allocating batch tensors."""
+        capacity = self.sequence_len+1
+        for _ in range(count):
+            filled = 0
+            while filled < capacity:
+                remaining = capacity-filled
+                doc = self._pop_best(remaining)
+                filled += len(doc) if len(doc) < remaining else remaining
+            self.rows += 1
+
+    def _host_batch(self, batch_size, pin_memory=False):
+        seq = self.sequence_len
+        x = torch.empty((batch_size, seq), dtype=torch.long, pin_memory=pin_memory)
+        y = torch.empty((batch_size, seq), dtype=torch.long, pin_memory=pin_memory)
+        if batch_size:
+            x_np, y_np = x.numpy(), y.numpy()
+            row_np = np.empty(seq+1, dtype=np.int64)
+            for r in range(batch_size):
+                self._fill_row(row_np)
+                x_np[r] = row_np[:-1]
+                y_np[r] = row_np[1:]
+        return x, y
+
     def batch(self, batch_size, device):
-        rows = torch.tensor([self._row() for _ in range(batch_size)], dtype=torch.long)
-        x, y = rows[:, :-1].contiguous(), rows[:, 1:].contiguous()
-        if device.type == 'cuda': x, y = x.pin_memory(), y.pin_memory()
+        x, y = self._host_batch(batch_size, pin_memory=(device.type == 'cuda'))
         return x.to(device, non_blocking=True), y.to(device, non_blocking=True)
 
     def batches(self, batch_size, device):
         while True: yield self.batch(batch_size, device)
 
     def state_dict(self):
-        return copy.deepcopy(dict(identity=self.identity, cursor=self.cursor, buffer=self.buffer, rows=self.rows))
+        return dict(identity=self.identity, cursor=dict(self.cursor), buffer=pack_buffer(self.buffer), rows=self.rows)
 
     def load_state_dict(self, state):
         if state['identity'] != self.identity: raise ValueError('data stream configuration changed on resume')
-        self.cursor, self.buffer, self.rows = copy.deepcopy((state['cursor'], state['buffer'], state['rows']))
+        self.cursor, self.buffer, self.rows = dict(state['cursor']), unpack_buffer(state['buffer']), state['rows']
         self._loaded_key, self._texts = None, None
+        self._pq_idx, self._pf = None, None
+        self._sync_lengths()

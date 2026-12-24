@@ -99,7 +99,7 @@
     "cost_record": "moe/evidence/costs/d1024-240tpp/chord.json",
     "flops_per_token": 1695350784.0,
     "relative_gap": 0.0004677183682793018,
-    "source_sha256": "b1f464339c024fab0c3796a053a5cff0eb871f80b5224667202679031cf1f54e",
+    "source_sha256": "69101894f4f525bcac9b272e24b45d7fcc93ba20a5f2e8cd6f17b85e20b42f67",
     "torch": "2.9.1"
   }
 }

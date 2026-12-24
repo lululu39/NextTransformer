@@ -9,7 +9,9 @@ from nexttransformer.models.lm import ReferenceLM, build_model
 
 class BlockAttnResWithoutVE(ReferenceLM):
     def __init__(self, config):
-        super().__init__(replace(config, method="attnres", options=()))
+        # The library's tiny plugin preset has fewer layers than the formal group count.
+        groups = min(config.attnres_groups, config.layers) if config.scale == "debug" else config.attnres_groups
+        super().__init__(replace(config, method="attnres", options=(), attnres_groups=groups))
         self.value_embeds = nn.ModuleDict()
         for block in self.transformer.h:
             block.attn.ve_gate = None

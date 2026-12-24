@@ -3,18 +3,22 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 
 import pytest
 import torch
 import torch.multiprocessing as mp
 
+from nexttransformer.export_run import check_metric, core_baselines
 from nexttransformer.models.native.config import load_config as load_native
 from nexttransformer.models.native.model import NativeExperiment, theoretical_training_flops
 from nexttransformer.native.optimizer import build_optimizer as native_optimizer
-from nexttransformer.scaling import train
+from nexttransformer.scaling import export, train
 from nexttransformer.scaling.checkpoint import prune, set_aside_after, sha256
 from nexttransformer.scaling.config import ScalingTrainConfig, config_hash, load_config
+from nexttransformer.scaling.moe_recipe import load_moe_config, load_t3_recipe
 from nexttransformer.scaling.optimizer import build_optimizer, muon_weight_decay, scaling_params
 from tests.test_data_layout import Tokenizer, shards
 
@@ -64,6 +68,44 @@ def test_t3_dense_cells_match_their_manifest_cell(capsys, cell_id, name, paramet
     train.main(['--config', str(ROOT/f'configs/scaling/{name}.json'), '--dry-run', '--world-size', '8'])
     plan = json.loads(capsys.readouterr().out)
     assert (plan['steps'], plan['accumulation'], plan['core_steps']) == expected
+
+
+@pytest.mark.parametrize('depth', [16, 20, 28, 32])
+def test_t3_moe_cells_match_their_manifest_and_published_results(depth):
+    manifest = json.loads((ROOT/'configs/scaling/t3.json').read_text())
+    cell_id = f'moe-T3-L{depth}'
+    cell = next(c for c in manifest['cells'] if c['id'] == cell_id)
+    config = f'configs/scaling/t3_moe_l{depth}.json'
+    mc, tc = load_moe_config(ROOT/config)
+    assert mc == load_t3_recipe(cell_id)
+    assert mc.width//mc.heads == cell['headDim'] and tc.protocol == manifest['protocol']
+    assert (tc.steps, tc.total_tokens) == (cell['estimatedUpdates'], cell['estimatedTokens'])
+    schedule = manifest['training']
+    assert (tc.val_every, tc.core_every) == (schedule['validationEvery'], schedule['coreEvery'])
+
+    published = json.loads((ROOT/f'results/scaling/runs/{cell_id}.json').read_text())
+    assert (published['config'], published['family'], published['protocol']) == (config, mc.family, tc.protocol)
+    assert published['model'] == dict(layers=mc.layers, uniqueLayers=mc.unique_layers, loops=mc.loops,
+                                      width=mc.width, heads=mc.heads, expertWidth=mc.expert_width,
+                                      routedExperts=mc.routed_experts, topK=mc.top_k,
+                                      sequenceLength=mc.sequence_len, vocabSize=mc.vocab_size)
+    assert export._legacy_flat_moe_config_hash(mc, tc) == published['configSha256']
+    training = published['training']
+    assert (training['steps'], training['inputTokens'], training['globalBatchTokens']) == (
+        tc.steps, tc.total_tokens, tc.global_batch_tokens)
+    assert [row['step'] for row in published['val']] == tc.validation_steps()
+    assert [row['step'] for row in published['core']] == tc.core_steps()
+    final = published['finalCore']
+    assert published['core'][-1]['value'] == final['value']
+    assert len(final['tasks']) == 22 and final['tasks'].keys() == core_baselines().keys()
+    for task, score in final['tasks'].items():
+        check_metric(score, task)
+    check_metric(published['finalBpb']['val'], 'final validation BPB')
+    assert training['trainingFlopsEstimate'] == pytest.approx(1e20, rel=.01)
+
+
+def test_published_scaling_records_pass_export_check():
+    assert export.check() == []
 
 
 def test_value_embeddings_switch_removes_the_tables_gates_and_their_cost():
@@ -233,3 +275,20 @@ def test_two_nodes_without_shared_storage_resume_bitwise(tmp_path, monkeypatch):
     weights = lambda run: torch.load(tmp_path/run/'node1/checkpoint_00000006/node_001/model.pt', weights_only=False)['model']
     a, b = weights('continuous'), weights('segmented')
     for key in a: assert torch.equal(a[key], b[key]), key
+
+
+def test_watchdog_retries_failed_worker_even_with_terminal_status(tmp_path):
+    launch = tmp_path / "launch" / "scaling"
+    launch.mkdir(parents=True)
+    watchdog = launch / "watchdog.sh"
+    shutil.copy2(ROOT / "launch/scaling/watchdog.sh", watchdog)
+    worker = launch / "node.sh"
+    worker.write_text("""#!/usr/bin/env bash
+echo '{"phase":"training_complete"}' > "$OUTPUT_DIR/status.node000.json"
+echo launch >> "$OUTPUT_DIR/attempts"
+[[ $(wc -l < "$OUTPUT_DIR/attempts") -gt 1 ]]
+""")
+    worker.chmod(0o755)
+    env = dict(os.environ, OUTPUT_DIR=str(tmp_path), NODE_RANK="0", MAX_RESTARTS="1", RESTART_DELAY="0")
+    subprocess.run(["bash", str(watchdog), "config.json"], env=env, check=True, timeout=15)
+    assert (tmp_path / "attempts").read_text().splitlines() == ["launch", "launch"]
