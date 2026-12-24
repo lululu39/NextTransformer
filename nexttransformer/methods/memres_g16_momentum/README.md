@@ -37,3 +37,7 @@ The [December 24 archive](https://github.com/lululu39/NextTransformer/tree/37da6
 ## Verification
 
 On eight H100s, the shared implementation matched the archived G16 initialization across 398 parameter tensors and nine optimizer groups. The original 8K checkpoint loaded strictly. Logits and cross-entropy matched bitwise for eight sequences of 2,048 tokens. A capped variable-length CORE-22 check was followed by an FSDP backward on 256 tokens per rank. Loss and the gradients of all 395 trainable tensors matched bitwise. At widths 128 and 1,536, direct comparisons also covered the gate layouts for G1, G4, G16, Static and the terminal FFN. The five configurations retain their parameter counts and calibrated training FLOPs.
+
+## Optional backward experiment
+
+The [eight-H100 benchmark](../../../docs/runs/2026-12-24-momentum-backward.md) tests a fused backward for Dense and MoE input shapes. The normal training path stays unchanged.
