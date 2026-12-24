@@ -53,20 +53,25 @@ def test_router_and_depth_gradients():
             assert torch.isfinite(l).all() and relative(l,t)<.035,(entries,i,relative(l,t))
 
 
-def test_fork_backend_selection_and_attnres_resume(monkeypatch):
+def test_fork_backend_selection_and_attnres_resume(monkeypatch, tmp_path):
     """The old shared fingerprint also belongs to retired mHC and cannot migrate it."""
     from types import SimpleNamespace
     from launch.train_residual_kernels import install
-    from nexttransformer.runtime import residual_kernels
+    from nexttransformer.runtime import residual_kernels, speedups
 
     legacy = {
         "residual_kernel_backend": "nanochat-triton-v1",
         "residual_kernel_sha256": "83379498508c5939adcbd4f1c19cc3331df7d0bc9807f8d6e2104cc99c5759c9",
     }
+    def save(software):
+        torch.save({"state": {"software": software}}, tmp_path / "model.pt")
+
+    active = []
+    monkeypatch.setattr(speedups, "install", active.append)
     attached = []
     monkeypatch.setattr(residual_kernels, "attach", attached.append)
     trainer = SimpleNamespace(
-        parse=lambda argv: SimpleNamespace(formal="--formal" in argv),
+        parse=lambda argv: SimpleNamespace(formal="--formal" in argv, speedups="", resume=None),
         build_model=lambda config, device, seed: config.method,
         software_identity=lambda config, sparse_backend: {},
         evaluate_core=lambda *args, **kwargs: None,
@@ -75,7 +80,16 @@ def test_fork_backend_selection_and_attnres_resume(monkeypatch):
     install(trainer)
     for method, selected in residual_kernels.METHODS.items():
         cfg = SimpleNamespace(method=method)
-        trainer.parse([])
+        exact = "depth_attention" if method.startswith("attnres") else "hyper_connection"
+        for resume in (None, tmp_path):
+            save({"speedups": exact})
+            opts = trainer.parse([])
+            opts.resume = resume
+            trainer.build_model(cfg, torch.device("cuda"), 42)
+            assert active.pop() == opts.speedups == exact
+            assert trainer.software_identity(cfg) == {}
+        save({"residual_kernel_backend": selected})
+        trainer.parse([]).resume = tmp_path
         trainer.build_model(cfg, torch.device("cuda"), 42)
         assert attached[-1] == method
         identity = trainer.software_identity(cfg)
@@ -89,4 +103,13 @@ def test_fork_backend_selection_and_attnres_resume(monkeypatch):
         trainer.parse(flags)
         trainer.build_model(cfg, torch.device("cuda"), 42)
         assert trainer.software_identity(cfg) == {}
-    assert len(attached) == count
+    assert active == ["hyper_connection"]  # formal mHC also uses the exact operator
+    cfg = SimpleNamespace(method="mhc")
+    save({})
+    trainer.parse([]).resume = tmp_path  # old native Torch run
+    trainer.build_model(cfg, torch.device("cuda"), 42)
+    trainer.parse([]).speedups = "exact"  # the native trainer installs explicit selections
+    trainer.build_model(cfg, torch.device("cuda"), 42)
+    trainer.parse([])
+    trainer.build_model(cfg, torch.device("cpu"), 42)
+    assert len(attached) == count and active == ["hyper_connection"]

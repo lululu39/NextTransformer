@@ -1,4 +1,4 @@
-"""Fork training launcher with the selected NeMo residuals on research CUDA runs."""
+"""Use upstream exact residual kernels for new CUDA runs and retain legacy NeMo resumes."""
 
 import os
 from hashlib import sha256
@@ -25,6 +25,15 @@ def kernel_identity(backend):
     }
 
 
+def _resume_software(checkpoint):
+    """Read the checkpoint's backend before creating the optimizer, without loading its weights."""
+    import torch
+
+    with torch.serialization.safe_globals([torch.torch_version.TorchVersion]):
+        saved = torch.load(checkpoint / "model.pt", map_location="meta", mmap=True, weights_only=True)
+    return saved["state"]["software"]
+
+
 def install(trainer):
     from nexttransformer.runtime import residual_kernels
 
@@ -33,21 +42,32 @@ def install(trainer):
     native_identity = trainer.software_identity
     native_load = trainer.load_checkpoint
     native_core = trainer.evaluate_core
-    formal = False
+    options = None
     identity = {}
 
     def parse(argv=None):
-        nonlocal formal
-        args = native_parse(argv)
-        formal = args.formal
-        return args
+        nonlocal options
+        options = native_parse(argv)
+        return options
 
     def build_model(config, device, seed):
         nonlocal identity
         model = native_build(config, device, seed)
         identity = {}
         backend = residual_kernels.METHODS.get(config.method)
-        if backend and not formal and device.type == "cuda":
+        if not backend or device.type != "cuda" or options.speedups:
+            return model
+
+        # The native trainer has resolved --resume auto to a path or None by now.
+        # Limit the default to the residual operator so the backbone stays unchanged.
+        from nexttransformer.runtime import speedups
+
+        exact = "depth_attention" if config.method.startswith("attnres") else "hyper_connection"
+        previous = _resume_software(options.resume) if options.resume is not None else None
+        if previous is None or previous.get("speedups") == exact:
+            speedups.install(exact)
+            options.speedups = exact
+        elif not options.formal and previous.get("residual_kernel_backend"):
             residual_kernels.attach(model)
             identity = kernel_identity(backend)
         return model

@@ -79,7 +79,13 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 
 ## Residual comparison backends on this fork
 
-- Use the ordinary fork research launcher for mHC and Block AttnRes, with or without attention VE. It selects the NeMo AutoModel mHC stream kernels or NeMo Triton Block AttnRes. Use the native Torch entrypoint for reference comparisons. See the [launcher and backend mapping](nexttransformer/runtime/residual_kernels/README.md) and [selection record](docs/runs/2026-11-29-nemo-mhc-gradient-parity.md).
+- For new Dense and fixed-recursive mHC and Block AttnRes runs, prefer the
+  upstream exact residual operators via the fork launcher. Use only
+  `hyper_connection` for mHC and `depth_attention` for AttnRes, with or without
+  attention VE. Preserve the original backend and pinned code on resume.
+  Keep the completed Standard and AttnRes Loop results. Revisit the paused
+  NeMo Loop mHC separately if the owner requests a fresh comparison.
+  See the [backend mapping](nexttransformer/runtime/residual_kernels/README.md).
 
 ## Experiment queues
 
