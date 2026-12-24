@@ -9,29 +9,38 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 from . import GATE_EPS
-from .kernels import _gate_partials, _read
+from .kernels import _gate_partials, _read, _relative_scale, _relative_grad
 
 
 @triton.jit
-def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr):
+def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
     h = tl.load(H + idx, lane < D, 0.).to(tl.float32)
-    inv = tl.rsqrt(tl.sum(h * h, 0) / D + EPS)
+    h2 = tl.sum(h * h, 0) / D
+    inv = tl.rsqrt(h2 + EPS)
     c = row * K
     mu = tl.load(C + c)
     m = tl.load(M + idx, lane < D, 0.).to(tl.float32)
-    raw = h + mu * m
+    if RELATIVE:
+        ratio, m2 = _relative_scale(h2, m, D)
+        raw = h + (mu * ratio) * m
+    else:
+        raw = h + mu * m
     r2 = tl.sum(raw * raw, 0) / D
     ri = tl.rsqrt(tl.maximum(r2, 1.e-12))
     unit = raw * ri
     dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
     dh = ri * (dq - tl.where(r2 >= 1.e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
+    if RELATIVE:
+        dh, dm, dmu = _relative_grad(h, m, h2, m2, mu, ratio, dh, D)
+    else:
+        dm = mu * dh
+        dmu = tl.sum(m * dh, 0)
     # Match separate BF16 read and write gradients before adding.
-    dm = (mu * dh).to(tl.bfloat16).to(tl.float32) + tl.load(AM + idx, lane < D, 0.).to(tl.float32)
+    dm = dm.to(tl.bfloat16).to(tl.float32) + tl.load(AM + idx, lane < D, 0.).to(tl.float32)
     tl.store(DM + idx, dm, lane < D)
-    dmu = tl.sum(m * dh, 0)
     dz = DZ + row * (K + 1)
     tl.store(dz + K, inv)
     # Copy the linear controls together. Only the first four need extra work.
@@ -99,8 +108,9 @@ def _bias(DZ, PB, N, K: tl.constexpr):
 
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, w, b, readout=False):
+    def forward(ctx, h, m, w, b, readout=False, relative_mu=False):
         ctx.readout = readout
+        ctx.relative_mu = relative_mu
         k, d = w.shape
         if (k not in (3, 4, 5, 8, 20, 21) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
@@ -110,7 +120,7 @@ class ReadForWrite(torch.autograd.Function):
         c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
@@ -122,19 +132,19 @@ class ReadForWrite(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = w.new_empty((n, k + 1))
         _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(), ah.contiguous(), am.contiguous(),
-                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, num_warps=1)
+                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu, num_warps=1)
         splits = triton.cdiv(n, 256)
         pw = w.new_empty((splits, k, d))
         pb = w.new_empty((splits, k))
         if k <= 16:
             # Compact and terminal sites need only one projection tile.
             _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, n, d, k, 256, 32, 64)
-            return dh, dm, pw.sum(0), pb.sum(0), None
+            return dh, dm, pw.sum(0), pb.sum(0), None, None
         _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, k, n % 256 == 0, num_warps=4, num_stages=3)
         _bias[(splits, 2)](dz, pb, n, k, num_warps=4)
         # Preserve the original split after the first 16 bias rows.
         db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
-        return dh, dm, pw.sum(0), db, None
+        return dh, dm, pw.sum(0), db, None, None
 
 
 def read_for_write(site, h, m):

@@ -65,13 +65,31 @@ def _gate_partials(
 
 
 @triton.jit
+def _relative_scale(h2, m, D: tl.constexpr):
+    m2 = tl.sum(m * m, 0) / D
+    ratio = tl.sqrt(tl.maximum(h2, 1.e-12)) * tl.rsqrt(tl.maximum(m2, 1.e-12))
+    return tl.where((h2 > 0.) & (m2 > 0.), ratio, 0.), m2
+
+
+@triton.jit
+def _relative_grad(h, m, h2, m2, mu, ratio, grad, D: tl.constexpr):
+    # Differentiate h + mu * RMS(h)/RMS(m) * m, including both norms.
+    dot = tl.sum(m * grad, 0)
+    gain = mu * ratio
+    dh = grad + h * tl.where(h2 >= 1.e-12, (gain * dot / D) / tl.maximum(h2, 1.e-12), 0.)
+    dm = gain * (grad - m * tl.where(m2 >= 1.e-12, (dot / D) / tl.maximum(m2, 1.e-12), 0.))
+    return dh, dm, ratio * dot
+
+
+@triton.jit
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
-          BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr):
+          BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
     h = tl.load(H + idx, lane < D, 0.).to(tl.float32)
-    inv = tl.rsqrt(tl.sum(h * h, 0) / D + EPS)
+    h2 = tl.sum(h * h, 0) / D
+    inv = tl.rsqrt(h2 + EPS)
     c = row * K
     if not BWD:
         for k in tl.static_range(K):
@@ -88,7 +106,11 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         mu = tl.load(C + c)
 
     m = tl.load(M + idx, lane < D, 0.).to(tl.float32)
-    raw = h + mu * m
+    if RELATIVE:
+        ratio, m2 = _relative_scale(h2, m, D)
+        raw = h + (mu * ratio) * m
+    else:
+        raw = h + mu * m
     r2 = tl.sum(raw * raw, 0) / D
     ri = tl.rsqrt(tl.maximum(r2, 1e-12))
     unit = raw * ri
@@ -97,8 +119,12 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
     else:
         dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
         dh = ri * (dq - tl.where(r2 >= 1e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
-        tl.store(DM + idx, mu * dh, lane < D)
-        dmu = tl.sum(m * dh, 0)
+        if RELATIVE:
+            dh, dm, dmu = _relative_grad(h, m, h2, m2, mu, ratio, dh, D)
+        else:
+            dm = mu * dh
+            dmu = tl.sum(m * dh, 0)
+        tl.store(DM + idx, dm, lane < D)
         dz = DZ + row * (K + 1)
         tl.store(dz + K, inv)
         dg = tl.full((BLOCK,), 0., tl.float32)
@@ -119,15 +145,16 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias, readout=False):
+    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False):
         ctx.readout = readout
+        ctx.relative_mu = relative_mu
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -139,7 +166,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -152,8 +179,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0], None
-        return dh, dm, torch.cat(parts), torch.cat(biases), None
+            return dh, dm, parts[0], biases[0], None, None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None, None
 
 
 @triton.jit

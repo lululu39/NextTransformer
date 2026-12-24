@@ -1,0 +1,12 @@
+{
+  "name": "velres_ab_relative_mu",
+  "family": "residual",
+  "title": "VelRes A+B (relative lookahead)",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
