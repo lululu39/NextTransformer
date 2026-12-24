@@ -58,7 +58,7 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
 
 
 @triton.jit
-def _partials(H, DZ, PW, N, D: tl.constexpr, EVEN: tl.constexpr):
+def _partials(H, DZ, PW, N, D: tl.constexpr, K: tl.constexpr, EVEN: tl.constexpr):
     tile, split = tl.program_id(0), tl.program_id(1)
     cols = tile * 128 + tl.arange(0, 128)
     k = tl.arange(0, 32)
@@ -66,42 +66,42 @@ def _partials(H, DZ, PW, N, D: tl.constexpr, EVEN: tl.constexpr):
     for i in range(8):
         r = split * 256 + i * 32 + tl.arange(0, 32)
         h = H + r[:, None] * D + cols[None, :]
-        grad = DZ + r[:, None] * 21 + k[None, :]
+        grad = DZ + r[:, None] * (K + 1) + k[None, :]
         if EVEN:
             x = tl.load(h, cols[None, :] < D, 0.)
-            z = tl.load(grad, k[None, :] < 20, 0.)
-            inv = tl.load(DZ + r * 21 + 20)
+            z = tl.load(grad, k[None, :] < K, 0.)
+            inv = tl.load(DZ + r * (K + 1) + K)
         else:
             x = tl.load(h, (r[:, None] < N) & (cols[None, :] < D), 0.)
-            z = tl.load(grad, (r[:, None] < N) & (k[None, :] < 20), 0.)
-            inv = tl.load(DZ + r * 21 + 20, r < N, 0.)
+            z = tl.load(grad, (r[:, None] < N) & (k[None, :] < K), 0.)
+            inv = tl.load(DZ + r * (K + 1) + K, r < N, 0.)
         z *= inv[:, None]
         hi = z.to(tl.bfloat16)
         lo = (z - hi.to(tl.float32)).to(tl.bfloat16)
         acc = tl.dot(tl.trans(hi), x, acc)
         acc = tl.dot(tl.trans(lo), x, acc)
-    tl.store(PW + (split * 20 + k[:, None]) * D + cols[None, :], acc, (k[:, None] < 20) & (cols[None, :] < D))
+    tl.store(PW + (split * K + k[:, None]) * D + cols[None, :], acc, (k[:, None] < K) & (cols[None, :] < D))
 
 
 @triton.jit
-def _bias(DZ, PB, N):
+def _bias(DZ, PB, N, K: tl.constexpr):
     # Reduce the same [32,16] tiles as the stock projection, preserving summation order.
     split = tl.program_id(0)
     k = tl.arange(0, 16) + 16 * tl.program_id(1)
     biases = tl.full((16,), 0., tl.float32)
     for i in tl.static_range(8):
         row = split * 256 + i * 32 + tl.arange(0, 32)
-        z = tl.load(DZ + row[:, None] * 21 + k[None, :],
-                    (row[:, None] < N) & (k[None, :] < 20), 0.)
+        z = tl.load(DZ + row[:, None] * (K + 1) + k[None, :],
+                    (row[:, None] < N) & (k[None, :] < K), 0.)
         biases += tl.sum(z, 0)
-    tl.store(PB + split * 20 + k, biases, k < 20)
+    tl.store(PB + split * K + k, biases, k < K)
 
 
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
     def forward(ctx, h, m, w, b):
         k, d = w.shape
-        if (k not in (3, 4, 5, 8, 20) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
+        if (k not in (3, 4, 5, 8, 20, 21) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
             raise ValueError("Momentum states and projection must share a device and matching dimensions")
         h, m = h.contiguous(), m.contiguous()
@@ -129,9 +129,9 @@ class ReadForWrite(torch.autograd.Function):
             # Compact and terminal sites need only one projection tile.
             _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, n, d, k, 256, 32, 64)
             return dh, dm, pw.sum(0), pb.sum(0)
-        _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, n % 256 == 0, num_warps=4, num_stages=3)
-        _bias[(splits, 2)](dz, pb, n, num_warps=4)
-        # Preserve the original 16 + 4 bias reductions, including strides.
+        _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, k, n % 256 == 0, num_warps=4, num_stages=3)
+        _bias[(splits, 2)](dz, pb, n, k, num_warps=4)
+        # Preserve the original split after the first 16 bias rows.
         db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
         return dh, dm, pw.sum(0), db
 

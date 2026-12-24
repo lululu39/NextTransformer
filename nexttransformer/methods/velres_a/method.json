@@ -1,0 +1,12 @@
+{
+  "name": "velres_a",
+  "family": "residual",
+  "title": "VelRes A (token-dependent velocity projection)",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
