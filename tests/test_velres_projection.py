@@ -36,8 +36,9 @@ def test_full_projection():
     torch.testing.assert_close(v, .5 * h)
 
 
-def test_readout_before_existing_norm():
-    model = build_model(debug_config("velres_ab", width=64), seed=42)
+@pytest.mark.parametrize("method", ["velres_b", "velres_ab"])
+def test_readout_before_existing_norm(method):
+    model = build_model(debug_config(method, width=64), seed=42)
     last = model.residual_maps[-1]
     assert last.gamma_bias.item() == 0. and not last.token_weight[3].count_nonzero()
     assert last.token_weight.shape == (4, 64)
@@ -150,3 +151,21 @@ def test_signed_readout_gradients(rows):
     diff = torch.autograd.grad(actual, args, seed)
     for a, b in zip((actual, *diff), (expected, *ref), strict=True):
         assert (a.float() - b.float()).norm() / b.float().norm() < .01
+
+
+def test_b_only_matches_unprojected_velres_at_initialization():
+    baseline = build_model(debug_config("memres_g16_momentum", width=64), seed=42)
+    candidate = build_model(debug_config("velres_b", width=64), seed=42)
+    assert candidate.velocity_readout and not candidate.project_velocity
+    assert all(not s.project and s.token_weight.shape == (20, 64) for s in candidate.residual_maps[:-1])
+    with torch.no_grad():
+        # Nonzero sublayers expose a mistakenly enabled velocity projection.
+        for p, q in zip(baseline.transformer.h, candidate.transformer.h, strict=True):
+            for old, new in ((p.attn, q.attn), (p.mlp, q.mlp)):
+                old.c_proj.weight.normal_(std=.03)
+                new.c_proj.weight.copy_(old.c_proj.weight)
+        for model in (candidate, baseline):
+            for site in model.residual_maps:
+                site.mu.fill_(.7)
+        tokens = torch.arange(12)[None]
+        torch.testing.assert_close(candidate(tokens), baseline(tokens), rtol=0, atol=0)
