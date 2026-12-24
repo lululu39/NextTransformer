@@ -35,6 +35,10 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 
 - Call the method **VelRes (Velocity Residual)**. Use `velres` in new run names.
   Preserve the existing `memres_*_momentum*` method IDs, checkpoint keys and historical run names.
+- Predict all new VelRes residual control scalars per token from the current h,
+  including the velocity projection strength and the final readout coefficient.
+  Reserve static controls for explicitly requested ablations. Reuse the existing
+  gate normalization and final RMSNorm.
 - Use the shared `MomentumSite.step` for every new VelRes integration,
   including Dense, MoE and recursive blocks. All five presets use the fused
   backward for CUDA BF16 training. Keep existing runs and their resumes on

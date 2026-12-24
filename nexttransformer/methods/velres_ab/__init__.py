@@ -1,4 +1,4 @@
-"""Add the incoming velocity at the last FFN to the final position before readout."""
+"""Read the last FFN’s incoming velocity with a signed coefficient predicted from each token."""
 from nexttransformer.methods.velres_a import ProjectedVelRes, frozen as frozen
 
 

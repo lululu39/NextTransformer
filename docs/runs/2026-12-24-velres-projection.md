@@ -17,13 +17,14 @@ Use zero radial correction at zero position. Compute x and c in FP32 before roun
 
 ## A+B · Read the velocity at the output
 
-Keep A unchanged. The last MLP updates only the position. Use its incoming velocity in a scalar readout, with one learned gamma initialized to zero.
+Keep A unchanged. The last MLP updates only the position. Predict a signed gamma for each token from the full input position of that MLP. Reuse the existing gate input and add one row to the terminal projection alongside mu and the two step sizes. The row and bias start at zero. Its trainable modulation scale starts at 0.01.
 
 ```text
+gamma = b_gamma + s_gamma * dot(w_gamma, h_in) / sqrt(mean(h_in^2) + 1e-6)
 logits_input = RMSNorm(h_final + gamma * v_in)
 ```
 
-This is the existing final RMSNorm. The terminal site performs only the addition. The trainable gamma and the extra projection rows use the existing auxiliary AdamW group.
+The RMS factor in gamma is already computed by the last control projection. The terminal write adds the incoming velocity with this token-specific coefficient before the existing final RMSNorm. All additional parameters use the same auxiliary AdamW group. A+B adds 1,538 parameters to A. The original shared-gamma proposal was superseded before training.
 
 ## Protocol
 
@@ -32,6 +33,6 @@ Use the training stack from `cca21b4` with the shared fused VelRes backward. The
 | Run | Parameters | Training FLOPs vs. anchor |
 |---|---:|---:|
 | dense-velres-A-2k-seed42 | 1,357,267,781 | +0.3280% |
-| dense-velres-AB-2k-seed42 | 1,357,267,782 | +0.3282% |
+| dense-velres-AB-Token-2k-seed42 | 1,357,269,319 | +0.3284% |
 
 The [projection checks](../../tests/test_velres_projection.py) cover an independent FP64 derivative, the full candidate velocity, the terminal addition, and the split and fused backward paths. The eight-rank preflight compared seeded weights and initial logits to the parent, exercised all 22 CORE tasks with at most 32 examples each, then checked FSDP backward with nonzero branch outputs. Each training segment is preceded by a separate untracked three-step smoke run.

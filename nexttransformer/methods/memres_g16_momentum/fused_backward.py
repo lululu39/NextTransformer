@@ -13,7 +13,7 @@ from .kernels import _gate_partials, _read
 
 
 @triton.jit
-def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr):
+def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -45,7 +45,7 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
             g *= -libdevice.expm1(-tl.load(C + c + k))
         elif k == 0:
             g += dmu
-        elif k == 3:
+        elif k == 3 and not READOUT:
             gate = tl.load(C + c + 3)
             g *= gate * (1. - gate)
         if k < 4:
@@ -99,7 +99,8 @@ def _bias(DZ, PB, N, K: tl.constexpr):
 
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, w, b):
+    def forward(ctx, h, m, w, b, readout=False):
+        ctx.readout = readout
         k, d = w.shape
         if (k not in (3, 4, 5, 8, 20, 21) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
@@ -109,7 +110,7 @@ class ReadForWrite(torch.autograd.Function):
         c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, k, triton.next_power_of_2(d), GATE_EPS, False, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
@@ -121,19 +122,19 @@ class ReadForWrite(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = w.new_empty((n, k + 1))
         _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(), ah.contiguous(), am.contiguous(),
-                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), num_warps=1)
+                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, num_warps=1)
         splits = triton.cdiv(n, 256)
         pw = w.new_empty((splits, k, d))
         pb = w.new_empty((splits, k))
         if k <= 16:
             # Compact and terminal sites need only one projection tile.
             _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, n, d, k, 256, 32, 64)
-            return dh, dm, pw.sum(0), pb.sum(0)
+            return dh, dm, pw.sum(0), pb.sum(0), None
         _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, k, n % 256 == 0, num_warps=4, num_stages=3)
         _bias[(splits, 2)](dz, pb, n, k, num_warps=4)
         # Preserve the original split after the first 16 bias rows.
         db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
-        return dh, dm, pw.sum(0), db
+        return dh, dm, pw.sum(0), db, None
 
 
 def read_for_write(site, h, m):
