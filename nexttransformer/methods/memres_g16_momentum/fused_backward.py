@@ -6,15 +6,14 @@ to the write so its gradients reach the same backward as the lookahead.
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
 
 from . import GATE_EPS
-from .kernels import _blend, _blend_grad, _gate_partials, _read, _relative_scale, _relative_grad
+from .kernels import _step_grad, _blend, _blend_grad, _gate_partials, _read, _relative_scale, _relative_grad
 
 
 @triton.jit
 def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -56,7 +55,7 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
     for k in tl.static_range(K):
         g = tl.load(DC + c + k)
         if k == 1 or k == 2:
-            g *= -libdevice.expm1(-tl.load(C + c + k))
+            g *= _step_grad(tl.load(C + c + k), BOUNDED)
         elif k == 0:
             g += dmu
             if SOFTMAX:
@@ -67,6 +66,10 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
         if k < 4:
             tl.store(dz + k, g)
         dg += g * tl.load(W + k * D + lane, lane < D, 0.)
+    if BOUNDED and K == 20 and D == 1536:
+        # Reload this immutable row late to shorten its live range across the gate reduction.
+        # Use the same lane layout and FP32 arithmetic as the original load.
+        h = tl.load(H + idx, lane < D, 0., volatile=True).to(tl.float32)
     x = h * inv
     dh += inv * (dg - x * (tl.sum(dg * x, 0) / D))
     dh = dh.to(tl.bfloat16).to(tl.float32) + tl.load(AH + idx, lane < D, 0.).to(tl.float32)
@@ -115,11 +118,12 @@ def _bias(DZ, PB, N, K: tl.constexpr):
 
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0.):
+    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
         ctx.tau_sq = velocity_tau**2
+        ctx.bounded_steps = bounded_steps
         k, d = w.shape
         if (k not in (3, 4, 5, 8, 20, 21) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
@@ -129,7 +133,7 @@ class ReadForWrite(torch.autograd.Function):
         c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
@@ -141,19 +145,19 @@ class ReadForWrite(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = w.new_empty((n, k + 1))
         _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(), ah.contiguous(), am.contiguous(),
-                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, num_warps=1)
+                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
         splits = triton.cdiv(n, 256)
         pw = w.new_empty((splits, k, d))
         pb = w.new_empty((splits, k))
         if k <= 16:
             # Compact and terminal sites need only one projection tile.
             _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, n, d, k, 256, 32, 64)
-            return dh, dm, pw.sum(0), pb.sum(0), None, None, None, None
+            return dh, dm, pw.sum(0), pb.sum(0), None, None, None, None, None
         _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, k, n % 256 == 0, num_warps=4, num_stages=3)
         _bias[(splits, 2)](dz, pb, n, k, num_warps=4)
         # Preserve the original split after the first 16 bias rows.
         db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
-        return dh, dm, pw.sum(0), db, None, None, None, None
+        return dh, dm, pw.sum(0), db, None, None, None, None, None
 
 
 def read_for_write(site, h, m):
