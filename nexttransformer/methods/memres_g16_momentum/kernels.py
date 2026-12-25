@@ -91,14 +91,19 @@ def _relative_grad(h, m, h2, m2, mu, ratio, grad, D: tl.constexpr):
 
 
 @triton.jit
-def _blend(h, v, h2, alpha, D: tl.constexpr, TAU_SQ: tl.constexpr):
+def _read_states(h, v, h2, D: tl.constexpr, TAU_SQ: tl.constexpr):
     v2 = tl.sum(v * v, 0) / D
     ih = tl.rsqrt(tl.maximum(h2, 1.e-12))
     if TAU_SQ > 0.:
         iv = tl.rsqrt(v2 + TAU_SQ)
     else:
         iv = tl.rsqrt(tl.maximum(v2, 1.e-12))
-    x, y = h * ih, v * iv
+    return h * ih, v * iv, ih, iv, v2
+
+
+@triton.jit
+def _blend(h, v, h2, alpha, D: tl.constexpr, TAU_SQ: tl.constexpr):
+    x, y, ih, iv, v2 = _read_states(h, v, h2, D, TAU_SQ)
     raw = (1. - alpha) * x + alpha * y
     if TAU_SQ == 0.:
         raw = tl.where(v2 > 0., raw, x)
@@ -120,7 +125,7 @@ def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.c
 @triton.jit
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
           BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY: tl.constexpr = False):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -129,7 +134,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
     inv = tl.rsqrt(h2 + EPS)
     c = row * K
     if not BWD:
-        for k in tl.static_range(K):
+        for k in tl.static_range(1 if QUERY else 0, K):
             w = tl.load(W + k * D + lane, lane < D, 0.)
             z = tl.load(B + k) + tl.sum(w * h, 0) * inv
             if k == 0 and SOFTMAX:
@@ -145,7 +150,15 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         mu = tl.load(C + c)
 
     m = tl.load(M + idx, lane < D, 0.).to(tl.float32)
-    if SOFTMAX:
+    if QUERY:
+        tl.static_assert(SOFTMAX and not BWD and TAU_SQ > 0.)
+        # The log-odds of two scores require just one dot product.
+        hx, vx, _, _, _ = _read_states(h, m, h2, D, TAU_SQ)
+        weight = tl.load(W + lane, lane < D, 0.)
+        mu = tl.sigmoid(tl.load(B) + tl.sum((vx - hx) * weight, 0))
+        tl.store(C + c, mu)
+        raw = (1. - mu) * hx + mu * vx
+    elif SOFTMAX:
         raw, hx, vx, ih, iv, m2 = _blend(h, m, h2, mu, D, TAU_SQ)
     elif RELATIVE:
         ratio, m2 = _relative_scale(h2, m, D)
