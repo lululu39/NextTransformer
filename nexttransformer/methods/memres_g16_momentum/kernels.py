@@ -82,29 +82,36 @@ def _relative_grad(h, m, h2, m2, mu, ratio, grad, D: tl.constexpr):
 
 
 @triton.jit
-def _blend(h, v, h2, alpha, D: tl.constexpr):
+def _blend(h, v, h2, alpha, D: tl.constexpr, TAU_SQ: tl.constexpr):
     v2 = tl.sum(v * v, 0) / D
     ih = tl.rsqrt(tl.maximum(h2, 1.e-12))
-    iv = tl.rsqrt(tl.maximum(v2, 1.e-12))
+    if TAU_SQ > 0.:
+        iv = tl.rsqrt(v2 + TAU_SQ)
+    else:
+        iv = tl.rsqrt(tl.maximum(v2, 1.e-12))
     x, y = h * ih, v * iv
-    raw = tl.where(v2 > 0., (1. - alpha) * x + alpha * y, x)
+    raw = (1. - alpha) * x + alpha * y
+    if TAU_SQ == 0.:
+        raw = tl.where(v2 > 0., raw, x)
     return raw, x, y, ih, iv, v2
 
 
 @triton.jit
-def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr):
+def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.constexpr):
     # Two reductions supply both RMS derivatives and the scalar gate gradient.
     gx, gy = tl.sum(grad * x, 0), tl.sum(grad * y, 0)
-    a = tl.where(v2 > 0., alpha, 0.)
+    a = alpha if TAU_SQ > 0. else tl.where(v2 > 0., alpha, 0.)
     dh = ((1. - a) * ih) * (grad - x * tl.where(h2 >= 1.e-12, gx / D, 0.))
-    dv = (a * iv) * (grad - y * tl.where(v2 >= 1.e-12, gy / D, 0.))
+    # With a positive tau the RMS derivative is active even at v=0.
+    radial = gy / D if TAU_SQ > 0. else tl.where(v2 >= 1.e-12, gy / D, 0.)
+    dv = (a * iv) * (grad - y * radial)
     return dh, dv, tl.where(v2 > 0., gy - gx, 0.)
 
 
 @triton.jit
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
           BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -130,7 +137,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
     m = tl.load(M + idx, lane < D, 0.).to(tl.float32)
     if SOFTMAX:
-        raw, hx, vx, ih, iv, m2 = _blend(h, m, h2, mu, D)
+        raw, hx, vx, ih, iv, m2 = _blend(h, m, h2, mu, D, TAU_SQ)
     elif RELATIVE:
         ratio, m2 = _relative_scale(h2, m, D)
         raw = h + (mu * ratio) * m
@@ -145,7 +152,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
         dh = ri * (dq - tl.where(r2 >= 1e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
         if SOFTMAX:
-            dh, dm, dmu = _blend_grad(hx, vx, ih, iv, h2, m2, mu, dh, D)
+            dh, dm, dmu = _blend_grad(hx, vx, ih, iv, h2, m2, mu, dh, D, TAU_SQ)
         elif RELATIVE:
             dh, dm, dmu = _relative_grad(h, m, h2, m2, mu, ratio, dh, D)
         else:
@@ -174,17 +181,18 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False):
+    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0.):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
+        ctx.tau_sq = velocity_tau**2
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -196,7 +204,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -209,8 +217,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0], None, None, None
-        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None
+            return dh, dm, parts[0], biases[0], None, None, None, None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None
 
 
 @triton.jit
