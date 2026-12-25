@@ -88,13 +88,15 @@ def test_relative_fused_step(project, readout):
         assert a.isfinite().all() and torch.equal(a, b)
 
 
-def test_ab_control_keeps_writes_and_token_readout():
+@pytest.mark.parametrize("method,project", [("velres_ab", True), ("velres_b", False)])
+def test_relative_control_keeps_writes_and_token_readout(method, project):
     from nexttransformer.models.config import debug_config
     from nexttransformer.models.lm import build_model
 
-    control = build_model(debug_config("velres_ab", width=64), seed=42)
-    candidate = build_model(debug_config("velres_ab_relative_mu", width=64), seed=42)
-    assert candidate.project_velocity and candidate.velocity_readout
+    control = build_model(debug_config(method, width=64), seed=42)
+    candidate = build_model(debug_config(f"{method}_relative_mu", width=64), seed=42)
+    assert candidate.project_velocity == control.project_velocity == project
+    assert control.velocity_readout and candidate.velocity_readout
     assert all(site.relative_mu for site in candidate.residual_maps)
     assert not any(site.relative_mu for site in control.residual_maps)
     candidate.load_state_dict(control.state_dict(), strict=True)
