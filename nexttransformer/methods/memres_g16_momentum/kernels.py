@@ -111,6 +111,15 @@ def _blend(h, v, h2, alpha, D: tl.constexpr, TAU_SQ: tl.constexpr):
 
 
 @triton.jit
+def _signed_grad(x, y, ih, iv, h2, mu, grad, D: tl.constexpr):
+    # One reduction supplies both the gate derivative and the soft velocity derivative.
+    dmu = tl.sum(grad * y, 0)
+    dh = ih * (grad - x * tl.where(h2 >= 1.e-12, tl.sum(grad * x, 0) / D, 0.))
+    dv = (mu * iv) * (grad - y * (dmu / D))
+    return dh, dv, dmu
+
+
+@triton.jit
 def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.constexpr):
     # Two reductions supply both RMS derivatives and the scalar gate gradient.
     gx, gy = tl.sum(grad * x, 0), tl.sum(grad * y, 0)
@@ -125,7 +134,8 @@ def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.c
 @triton.jit
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
           BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY: tl.constexpr = False):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY: tl.constexpr = False,
+          SIGNED: tl.constexpr = False):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -137,7 +147,9 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         for k in tl.static_range(1 if QUERY else 0, K):
             w = tl.load(W + k * D + lane, lane < D, 0.)
             z = tl.load(B + k) + tl.sum(w * h, 0) * inv
-            if k == 0 and SOFTMAX:
+            if k == 0 and SIGNED:
+                z = 2. * libdevice.tanh(.5 * z)
+            elif k == 0 and SOFTMAX:
                 z = tl.sigmoid(z)
             elif k == 1 or k == 2:
                 z = 2. * tl.sigmoid(z) if BOUNDED else _positive(z)
@@ -158,6 +170,9 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         mu = tl.sigmoid(tl.load(B) + tl.sum((vx - hx) * weight, 0))
         tl.store(C + c, mu)
         raw = (1. - mu) * hx + mu * vx
+    elif SIGNED:
+        hx, vx, ih, iv, m2 = _read_states(h, m, h2, D, TAU_SQ)
+        raw = hx + mu * vx
     elif SOFTMAX:
         raw, hx, vx, ih, iv, m2 = _blend(h, m, h2, mu, D, TAU_SQ)
     elif RELATIVE:
@@ -173,7 +188,9 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
     else:
         dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
         dh = ri * (dq - tl.where(r2 >= 1e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
-        if SOFTMAX:
+        if SIGNED:
+            dh, dm, dmu = _signed_grad(hx, vx, ih, iv, h2, mu, dh, D)
+        elif SOFTMAX:
             dh, dm, dmu = _blend_grad(hx, vx, ih, iv, h2, m2, mu, dh, D, TAU_SQ)
         elif RELATIVE:
             dh, dm, dmu = _relative_grad(h, m, h2, m2, mu, ratio, dh, D)
@@ -190,7 +207,9 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
                 g *= _step_grad(tl.load(C + c + k), BOUNDED)
             elif k == 0:
                 g += dmu
-                if SOFTMAX:
+                if SIGNED:
+                    g *= 1. - .25 * mu * mu
+                elif SOFTMAX:
                     g *= mu * (1. - mu)
             elif k == 3 and not READOUT:
                 gate = tl.load(C + c + k)
@@ -203,19 +222,22 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False):
+    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
         ctx.tau_sq = velocity_tau**2
+        if query_read:
+            raise ValueError("Use ReadForWrite for query reads")
         ctx.bounded_steps = bounded_steps
+        ctx.signed_read = signed_read
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -227,7 +249,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -240,8 +262,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0], None, None, None, None, None
-        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None
+            return dh, dm, parts[0], biases[0], None, None, None, None, None, None, None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None, None, None
 
 
 @triton.jit
