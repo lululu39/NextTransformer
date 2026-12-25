@@ -1,3 +1,5 @@
+[VelRes with unified softmax reads](../../../docs/runs/2026-12-25-velres.md) uses the four-band write below. The signed lookahead documented here is the original Momentum control.
+
 # Full-displacement Momentum
 
 [Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum-fp32-scales/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)

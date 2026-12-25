@@ -12,12 +12,12 @@ FOUR_BAND = tuple(rate for rate in (.2, .4, .6, .8) for _ in range(4))
 frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
-def reference_read(h, memory, weight, bias, readout=False, relative_mu=False):
+def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, softmax_read=False):
     """Normalize the gate input and the lookahead separately, once each."""
     x = h.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
     inv = (h2 + GATE_EPS).rsqrt()
-    if weight.size(0) == 3 or readout:
+    if weight.size(0) <= 3 or readout:
         z = F.linear(x, weight) * inv + bias
         mu = z[..., :1]
         # The optional fourth row is a signed readout, on the same scale as mu.
@@ -29,12 +29,22 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False):
         controls = torch.cat((z[..., :1], F.softplus(z[..., 1:3]), z[..., 3:4].sigmoid(), z[..., 4:]), -1)
         mu = z[..., :1]
     m = memory.to(x.dtype)
-    if relative_mu:
+    if softmax_read:
+        # One logit suffices for softmax([0, z]). An empty velocity reads h alone.
+        alpha = mu.sigmoid()
+        controls = torch.cat((alpha, controls[..., 1:]), -1)
+        m2 = m.square().mean(-1, keepdim=True)
+        h_unit = x * h2.clamp_min(1e-12).rsqrt()
+        v_unit = m * m2.clamp_min(1e-12).rsqrt()
+        raw = torch.where(m2 > 0, (1 - alpha) * h_unit + alpha * v_unit, h_unit)
+    elif relative_mu:
         # Rescale the read only. The branch and both writes keep the original state.
         m2 = m.square().mean(-1, keepdim=True)
         ratio = h2.clamp_min(1e-12).sqrt() * m2.clamp_min(1e-12).rsqrt()
         mu = mu * torch.where((h2 > 0) & (m2 > 0), ratio, 0.)
-    raw = x + mu * m
+        raw = x + mu * m
+    else:
+        raw = x + mu * m
     q = raw * raw.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
     return q.to(h.dtype), controls
 
@@ -75,7 +85,8 @@ def reference_write(h, memory, force, controls, eta_first):
 class MomentumSite(nn.Module):
     """One sublayer. An empty retention tuple selects the final position-only write."""
 
-    def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False):
+    def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False,
+                 softmax_read=False):
         super().__init__()
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
@@ -86,6 +97,7 @@ class MomentumSite(nn.Module):
         self.project = project
         self.readout = readout
         self.relative_mu = relative_mu
+        self.softmax_read = softmax_read
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
         rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
         self.mu = nn.Parameter(torch.empty(1))
@@ -132,28 +144,41 @@ class MomentumSite(nn.Module):
             count = self.token_weight.size(0) - 3
             scales.append(mix[2:].expand(count))
             biases.append(self.write_bias[:count])
-        elif self.readout:
+        elif self.readout and not self.softmax_read:
             scales.append(mix[2:])
             biases.append(self.gamma_bias)
         scale = torch.cat(scales)[:, None]
         bias = torch.cat(biases)
+        # VelRes uses the last projection row only after the MLP writes its position.
+        weight = self.token_weight[:3] if self.readout and self.softmax_read else self.token_weight
         if fuse:
             from .fused_backward import ReadForWrite
             # BF16-sharded sites also form the control projection in FP32.
-            weight = self.token_weight.float() * scale
+            weight = weight.float() * scale
             q, controls, h, memory = ReadForWrite.apply(
-                h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu
+                h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu, self.softmax_read
             )
         else:
-            weight = self.token_weight * scale
+            weight = weight * scale
             read = reference_read
             if use_cuda:
                 from .kernels import Read
                 read = Read.apply
-            q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu)
+            q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu, self.softmax_read)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
+
+    def terminal_read(self, h, memory):
+        """Use the updated position for both the final gate and the value."""
+        read = reference_read
+        if h.is_cuda and h.dtype == torch.bfloat16:
+            from .kernels import Read
+            read = Read.apply
+        weight = self.token_weight[3:]
+        dtype = torch.float32 if h.dtype == torch.bfloat16 else weight.dtype
+        weight = weight.to(dtype) * self.mix_scales[2:].to(dtype)
+        return read(h, memory, weight, self.gamma_bias.to(dtype), False, False, True)[0]
 
     def step(self, h, memory, branch, *args, **kwargs):
         """Run one attention or FFN branch and route both state gradients through its read."""
@@ -163,7 +188,10 @@ class MomentumSite(nn.Module):
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Write
             write = Write.apply
-        return write(h, memory, force, controls, self.eta_first)
+        position, velocity = write(h, memory, force, controls, self.eta_first)
+        if self.readout and self.softmax_read:
+            return self.terminal_read(position, memory), None
+        return position, velocity
 
 
 def _embedding_reset_by_shell():
@@ -176,6 +204,7 @@ class GroupMomentum(ReferenceLM):
     project_velocity = False
     velocity_readout = False
     relative_mu = False
+    softmax_read = False
 
     def __init__(self, config):
         super().__init__(config)
@@ -188,7 +217,8 @@ class GroupMomentum(ReferenceLM):
         self.residual_maps = nn.ModuleList(
             MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta,
                          project=self.project_velocity and i < count - 1,
-                         readout=self.velocity_readout and i == count - 1, relative_mu=self.relative_mu)
+                         readout=self.velocity_readout and i == count - 1,
+                         relative_mu=self.relative_mu, softmax_read=self.softmax_read)
             for i in range(count)
         )
 
