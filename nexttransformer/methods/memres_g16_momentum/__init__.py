@@ -13,7 +13,7 @@ frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
 def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, softmax_read=False,
-                   velocity_tau=0., bounded_steps=False, query_read=False):
+                   velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
     """Normalize the gate input and the lookahead separately, once each."""
     x = h.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
@@ -37,7 +37,13 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
         # Keep the two original logit views for the reference backward and cost trace.
         controls = torch.cat((z[..., :1], steps, z[..., 3:4].sigmoid(), z[..., 4:]), -1)
         mu = z[..., :1]
-    if softmax_read:
+    if signed_read:
+        mu = 2 * torch.tanh(mu * .5)
+        controls = torch.cat((mu, controls[..., 1:]), -1)
+        h_unit = x * h2.clamp_min(1e-12).rsqrt()
+        v_soft = m * (m.square().mean(-1, keepdim=True) + velocity_tau**2).rsqrt()
+        raw = h_unit + mu * v_soft
+    elif softmax_read:
         # One logit suffices for softmax([0, z]). An empty velocity reads h alone.
         alpha = mu.sigmoid()
         controls = torch.cat((alpha, controls[..., 1:]), -1)
@@ -98,7 +104,7 @@ class MomentumSite(nn.Module):
     """One sublayer. An empty retention tuple selects the final position-only write."""
 
     def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False,
-                 softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False):
+                 softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
         super().__init__()
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
@@ -113,6 +119,10 @@ class MomentumSite(nn.Module):
         self.velocity_tau = velocity_tau
         self.bounded_steps = bounded_steps
         self.query_read = query_read
+        self.signed_read = signed_read
+        if signed_read and (softmax_read or relative_mu or query_read or velocity_tau <= 0):
+            raise ValueError("Signed reads use a soft velocity and a position-only gate")
+        self.post_write_read = readout and (softmax_read or signed_read)
         if query_read and not (softmax_read and velocity_tau > 0 and bounded_steps and not project and not static_beta):
             raise ValueError("Shared queries require the bounded soft-velocity layout")
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
@@ -164,13 +174,13 @@ class MomentumSite(nn.Module):
             count = self.token_weight.size(0) - 3
             scales.append(mix[-1:].expand(count))
             biases.append(self.write_bias[:count])
-        elif self.readout and not self.softmax_read:
+        elif self.readout and not self.post_write_read:
             scales.append(mix[2:])
             biases.append(self.gamma_bias)
         scale = torch.cat(scales)[:, None]
         bias = torch.cat(biases)
         # VelRes uses the last projection row only after the MLP writes its position.
-        weight = self.token_weight[:3] if self.readout and self.softmax_read else self.token_weight
+        weight = self.token_weight[:3] if self.post_write_read else self.token_weight
         if self.query_read:
             if use_cuda:
                 weight = weight.float()
@@ -182,7 +192,7 @@ class MomentumSite(nn.Module):
             weight = weight.float() * scale
             q, controls, h, memory = ReadForWrite.apply(
                 h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu, self.softmax_read, self.velocity_tau,
-                self.bounded_steps,
+                self.bounded_steps, False, self.signed_read,
             )
         else:
             weight = weight * scale
@@ -191,7 +201,7 @@ class MomentumSite(nn.Module):
                 from .kernels import Read
                 read = Read.apply
             q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu, self.softmax_read,
-                               self.velocity_tau, self.bounded_steps)
+                               self.velocity_tau, self.bounded_steps, False, self.signed_read)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
@@ -215,7 +225,8 @@ class MomentumSite(nn.Module):
         if self.query_read:
             return self._query(h, memory, weight.to(dtype), self.gamma_bias.to(dtype))[0]
         weight = weight.to(dtype) * self.mix_scales[2:].to(dtype)
-        return read(h, memory, weight, self.gamma_bias.to(dtype), False, False, True, self.velocity_tau)[0]
+        return read(h, memory, weight, self.gamma_bias.to(dtype), False, False, self.softmax_read,
+                    self.velocity_tau, False, False, self.signed_read)[0]
 
     def step(self, h, memory, branch, *args, **kwargs):
         """Run one attention or FFN branch and route both state gradients through its read."""
@@ -226,7 +237,7 @@ class MomentumSite(nn.Module):
             from .kernels import Write
             write = Write.apply
         position, velocity = write(h, memory, force, controls, self.eta_first)
-        if self.readout and self.softmax_read:
+        if self.post_write_read:
             return self.terminal_read(position, memory), None
         return position, velocity
 
@@ -245,6 +256,7 @@ class GroupMomentum(ReferenceLM):
     velocity_tau = 0.
     bounded_steps = False
     query_read = False
+    signed_read = False
 
     def __init__(self, config):
         super().__init__(config)
@@ -260,7 +272,7 @@ class GroupMomentum(ReferenceLM):
                          readout=self.velocity_readout and i == count - 1,
                          relative_mu=self.relative_mu, softmax_read=self.softmax_read,
                          velocity_tau=self.velocity_tau, bounded_steps=self.bounded_steps,
-                         query_read=self.query_read)
+                         query_read=self.query_read, signed_read=self.signed_read)
             for i in range(count)
         )
 
