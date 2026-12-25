@@ -1,5 +1,9 @@
 # VelRes (Velocity Residual)
 
+The [unified VelRes model](../../../docs/runs/2026-12-25-velres.md) uses the four-band velocity write described below. The branch and terminal reads use a two-way softmax over normalized h and v, initialized at equal weights. The [full Dense preset](../../../configs/residual/velres.json) keeps the shared write and optimizer settings.
+
+## Original signed lookahead control
+
 [Model and reference equations](./__init__.py) · [Fused BF16 kernels](./kernels.py) · [Tests](../../../tests/test_memres_momentum_gates.py) · [Compute audit](../../../evidence/costs/memres-momentum-fp32-scales/summary.json) · [Runs](../../../docs/runs/2026-12-23-momentum-retention-controls.md)
 
 VelRes carries a position h and a velocity m for each token. Both have width D. The velocity stores a running memory of past displacements. The position starts at the native smear output and velocity starts at zero. Attention and MLP sublayers share the update rule and have separate parameters.
