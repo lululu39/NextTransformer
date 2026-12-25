@@ -15,6 +15,15 @@ def _positive(x):
 
 
 @triton.jit
+def _step_grad(step, BOUNDED: tl.constexpr):
+    # Use the cached FP32 gain in both backwards. No extra sigmoid or activation cache.
+    if BOUNDED:
+        return step * (1. - .5 * step)
+    else:
+        return -libdevice.expm1(-step)
+
+
+@triton.jit
 def _gate_partials(
     H,
     DZ,
@@ -111,7 +120,7 @@ def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.c
 @triton.jit
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
           BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -126,7 +135,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
             if k == 0 and SOFTMAX:
                 z = tl.sigmoid(z)
             elif k == 1 or k == 2:
-                z = _positive(z)
+                z = 2. * tl.sigmoid(z) if BOUNDED else _positive(z)
             elif k == 3 and not READOUT:
                 z = tl.sigmoid(z)
             tl.store(C + c + k, z)
@@ -165,7 +174,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         for k in tl.static_range(K):
             g = tl.load(DC + c + k)
             if k == 1 or k == 2:
-                g *= -libdevice.expm1(-tl.load(C + c + k))
+                g *= _step_grad(tl.load(C + c + k), BOUNDED)
             elif k == 0:
                 g += dmu
                 if SOFTMAX:
@@ -181,18 +190,19 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0.):
+    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
         ctx.tau_sq = velocity_tau**2
+        ctx.bounded_steps = bounded_steps
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -204,7 +214,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -217,8 +227,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0], None, None, None, None
-        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None
+            return dh, dm, parts[0], biases[0], None, None, None, None, None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None
 
 
 @triton.jit

@@ -10,14 +10,15 @@ def unit(x):
     return x * x.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
 
 
-def oracle(h, v, w, b, tau=0.):
+def oracle(h, v, w, b, tau=0., bounded=False):
     z = F.linear(h / (h.square().mean(-1, True) + 1e-6).sqrt(), w, b)
     logit = z[..., :1]
     p = torch.cat((torch.zeros_like(logit), logit), -1).softmax(-1)
     velocity = v / (v.square().mean(-1, True) + tau**2).sqrt() if tau else unit(v)
     value = p[..., :1] * unit(h) + p[..., 1:] * velocity
     q = unit(value if tau else torch.where(v.square().sum(-1, True) > 0, value, unit(h)))
-    c = torch.cat((p[..., 1:], F.softplus(z[..., 1:3]), z[..., 3:4].sigmoid(), z[..., 4:]), -1)
+    steps = 1 + torch.tanh(.5 * z[..., 1:3]) if bounded else F.softplus(z[..., 1:3])
+    c = torch.cat((p[..., 1:], steps, z[..., 3:4].sigmoid(), z[..., 4:]), -1)
     return q, c
 
 
@@ -44,8 +45,8 @@ def test_post_write_read_and_initialization():
 
 @pytest.mark.parametrize("k", [1, 3, 20])
 @pytest.mark.parametrize("cuda", [False, True])
-@pytest.mark.parametrize("tau", [0., .05])
-def test_softmax_read(k, cuda, tau, rows=257, width=1536):
+@pytest.mark.parametrize("tau,bounded", [(0., False), (.05, False), (.05, True)])
+def test_softmax_read(k, cuda, tau, bounded, rows=257, width=1536):
     if cuda and not torch.cuda.is_available():
         pytest.skip("Triton read needs CUDA")
     torch.manual_seed(42)
@@ -60,12 +61,12 @@ def test_softmax_read(k, cuda, tau, rows=257, width=1536):
         w, b = w.double(), b.double()
     args = [x.requires_grad_() for x in (h, v, w, b)]
     ref = [a.detach().double().requires_grad_() for a in args]
-    expected = oracle(*ref, tau=tau)
+    expected = oracle(*ref, tau=tau, bounded=bounded)
     read = reference_read
     if cuda:
         from nexttransformer.methods.memres_g16_momentum.kernels import Read
         read = Read.apply
-    actual = read(*args, False, False, True, tau)
+    actual = read(*args, False, False, True, tau, bounded)
     seeds = tuple(torch.randn_like(out) for out in actual)
     deriv = torch.autograd.grad(actual, args, seeds)
     target = torch.autograd.grad(expected, ref, tuple(g.double() for g in seeds))
@@ -83,11 +84,12 @@ def test_softmax_read(k, cuda, tau, rows=257, width=1536):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton velocity read and write")
 @pytest.mark.parametrize("last", [False, True])
-@pytest.mark.parametrize("tau", [0., .05])
-def test_softmax_fused_step(last, tau, rows=257):
+@pytest.mark.parametrize("tau,bounded", [(0., False), (.05, False), (.05, True)])
+def test_softmax_fused_step(last, tau, bounded, rows=257):
     from nexttransformer.methods.memres_g16_momentum.kernels import Write
     torch.manual_seed(37)
-    site = MomentumSite(1536, () if last else FOUR_BAND, readout=last, softmax_read=True, velocity_tau=tau).cuda()
+    site = MomentumSite(1536, () if last else FOUR_BAND, readout=last, softmax_read=True,
+                        velocity_tau=tau, bounded_steps=bounded).cuda()
     h, v, f = [torch.randn(rows, 1536, device="cuda", dtype=torch.bfloat16,
                            requires_grad=True) for _ in range(3)]
     with torch.no_grad():
@@ -129,3 +131,26 @@ def test_soft_velocity_limits_empty_state_gradients():
     expected = unit(h + small / (small.square().mean(-1, True) + FORCE_TAU**2).sqrt())
     torch.testing.assert_close(site(h, small)[0], expected)
     torch.testing.assert_close(site.terminal_read(h, small), expected)
+
+
+def test_bounded_displacement():
+    from nexttransformer.methods.memres_g16_momentum import reference_write
+    from nexttransformer.models.config import debug_config
+    from nexttransformer.models.lm import build_model
+
+    model = build_model(debug_config("velres_bounded", width=64), seed=42)
+    h, v, f = torch.randn(3, 19, 64)
+    v[0].zero_()
+    for site in model.residual_maps:
+        assert site.bounded_steps and site.velocity_tau == .05 and site.softmax_read
+        _, c = site(h, v)
+        torch.testing.assert_close(c[:, 1:3], torch.full_like(c[:, 1:3], .05))
+        deriv, = torch.autograd.grad(c[:, 1:3].mean(0).sum(), site.steps)
+        torch.testing.assert_close(deriv, torch.full_like(deriv, .04875))
+        with torch.no_grad():
+            site.steps.copy_(torch.tensor([-100., 100.]))
+            site.token_weight[1:3].normal_(std=1.)
+        _, c = site(h, v)
+        assert torch.isfinite(c).all() and (c[:, 1:3] >= 0).all() and (c[:, 1:3] <= 2).all()
+        position, _ = reference_write(h, v, f, c, site.eta_first)
+        assert ((position - h).norm(dim=-1) <= 2 * f.norm(dim=-1) + 1e-5).all()

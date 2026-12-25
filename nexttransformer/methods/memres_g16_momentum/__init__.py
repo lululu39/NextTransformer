@@ -12,21 +12,21 @@ FOUR_BAND = tuple(rate for rate in (.2, .4, .6, .8) for _ in range(4))
 frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
-def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0.):
+def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, softmax_read=False,
+                   velocity_tau=0., bounded_steps=False):
     """Normalize the gate input and the lookahead separately, once each."""
     x = h.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
     inv = (h2 + GATE_EPS).rsqrt()
+    z = F.linear(x, weight) * inv + bias
+    steps = 2 * z[..., 1:3].sigmoid() if bounded_steps else F.softplus(z[..., 1:3])
     if weight.size(0) <= 3 or readout:
-        z = F.linear(x, weight) * inv + bias
         mu = z[..., :1]
         # The optional fourth row is a signed readout, on the same scale as mu.
-        steps = F.softplus(z[..., 1:3])
         controls = torch.cat((mu, steps, z[..., 3:]) if readout else (mu, steps), -1)
     else:
-        # Preserve the order of gradient accumulation. Slot 3 is beta[0] or eta.
-        z = F.linear(x, weight) * inv + bias
-        controls = torch.cat((z[..., :1], F.softplus(z[..., 1:3]), z[..., 3:4].sigmoid(), z[..., 4:]), -1)
+        # Keep the two original logit views for the reference backward and cost trace.
+        controls = torch.cat((z[..., :1], steps, z[..., 3:4].sigmoid(), z[..., 4:]), -1)
         mu = z[..., :1]
     m = memory.to(x.dtype)
     if softmax_read:
@@ -91,7 +91,7 @@ class MomentumSite(nn.Module):
     """One sublayer. An empty retention tuple selects the final position-only write."""
 
     def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False,
-                 softmax_read=False, velocity_tau=0.):
+                 softmax_read=False, velocity_tau=0., bounded_steps=False):
         super().__init__()
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
@@ -104,6 +104,7 @@ class MomentumSite(nn.Module):
         self.relative_mu = relative_mu
         self.softmax_read = softmax_read
         self.velocity_tau = velocity_tau
+        self.bounded_steps = bounded_steps
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
         rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
         self.mu = nn.Parameter(torch.empty(1))
@@ -125,7 +126,8 @@ class MomentumSite(nn.Module):
     @torch.no_grad()
     def reset_parameters(self):
         self.mu.zero_()
-        self.steps.fill_(math.log(math.expm1(.05)))
+        # Invert the activation so both gains still start at 0.05.
+        self.steps.fill_(math.log(.05 / 1.95) if self.bounded_steps else math.log(math.expm1(.05)))
         self.token_weight.zero_()
         self.mix_scales.fill_(.01)
         if self.readout:
@@ -162,7 +164,8 @@ class MomentumSite(nn.Module):
             # BF16-sharded sites also form the control projection in FP32.
             weight = weight.float() * scale
             q, controls, h, memory = ReadForWrite.apply(
-                h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu, self.softmax_read, self.velocity_tau
+                h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu, self.softmax_read, self.velocity_tau,
+                self.bounded_steps,
             )
         else:
             weight = weight * scale
@@ -170,7 +173,8 @@ class MomentumSite(nn.Module):
             if use_cuda:
                 from .kernels import Read
                 read = Read.apply
-            q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu, self.softmax_read, self.velocity_tau)
+            q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu, self.softmax_read,
+                               self.velocity_tau, self.bounded_steps)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
@@ -212,6 +216,7 @@ class GroupMomentum(ReferenceLM):
     relative_mu = False
     softmax_read = False
     velocity_tau = 0.
+    bounded_steps = False
 
     def __init__(self, config):
         super().__init__(config)
@@ -225,7 +230,8 @@ class GroupMomentum(ReferenceLM):
             MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta,
                          project=self.project_velocity and i < count - 1,
                          readout=self.velocity_readout and i == count - 1,
-                         relative_mu=self.relative_mu, softmax_read=self.softmax_read, velocity_tau=self.velocity_tau)
+                         relative_mu=self.relative_mu, softmax_read=self.softmax_read,
+                         velocity_tau=self.velocity_tau, bounded_steps=self.bounded_steps)
             for i in range(count)
         )
 

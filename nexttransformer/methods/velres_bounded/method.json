@@ -1,0 +1,12 @@
+{
+  "name": "velres_bounded",
+  "family": "residual",
+  "title": "VelRes (bounded directional steps)",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
