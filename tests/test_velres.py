@@ -10,12 +10,13 @@ def unit(x):
     return x * x.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
 
 
-def oracle(h, v, w, b):
+def oracle(h, v, w, b, tau=0.):
     z = F.linear(h / (h.square().mean(-1, True) + 1e-6).sqrt(), w, b)
     logit = z[..., :1]
     p = torch.cat((torch.zeros_like(logit), logit), -1).softmax(-1)
-    value = p[..., :1] * unit(h) + p[..., 1:] * unit(v)
-    q = unit(torch.where(v.square().sum(-1, True) > 0, value, unit(h)))
+    velocity = v / (v.square().mean(-1, True) + tau**2).sqrt() if tau else unit(v)
+    value = p[..., :1] * unit(h) + p[..., 1:] * velocity
+    q = unit(value if tau else torch.where(v.square().sum(-1, True) > 0, value, unit(h)))
     c = torch.cat((p[..., 1:], F.softplus(z[..., 1:3]), z[..., 3:4].sigmoid(), z[..., 4:]), -1)
     return q, c
 
@@ -43,7 +44,8 @@ def test_post_write_read_and_initialization():
 
 @pytest.mark.parametrize("k", [1, 3, 20])
 @pytest.mark.parametrize("cuda", [False, True])
-def test_softmax_read(k, cuda, rows=257, width=1536):
+@pytest.mark.parametrize("tau", [0., .05])
+def test_softmax_read(k, cuda, tau, rows=257, width=1536):
     if cuda and not torch.cuda.is_available():
         pytest.skip("Triton read needs CUDA")
     torch.manual_seed(42)
@@ -58,16 +60,18 @@ def test_softmax_read(k, cuda, rows=257, width=1536):
         w, b = w.double(), b.double()
     args = [x.requires_grad_() for x in (h, v, w, b)]
     ref = [a.detach().double().requires_grad_() for a in args]
-    expected = oracle(*ref)
+    expected = oracle(*ref, tau=tau)
     read = reference_read
     if cuda:
         from nexttransformer.methods.memres_g16_momentum.kernels import Read
         read = Read.apply
-    actual = read(*args, False, False, True)
+    actual = read(*args, False, False, True, tau)
     seeds = tuple(torch.randn_like(out) for out in actual)
     deriv = torch.autograd.grad(actual, args, seeds)
     target = torch.autograd.grad(expected, ref, tuple(g.double() for g in seeds))
-    assert not deriv[1][0].count_nonzero()
+    assert bool(deriv[1][0].count_nonzero()) == bool(tau)
+    if tau:
+        torch.testing.assert_close(deriv[1][0].double(), target[1][0], rtol=.005, atol=1.e-5)
     for a, b in zip((*actual, *deriv), (*expected, *target), strict=True):
         if cuda:
             x, y = a.double().flatten(), b.flatten()
@@ -79,10 +83,11 @@ def test_softmax_read(k, cuda, rows=257, width=1536):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton velocity read and write")
 @pytest.mark.parametrize("last", [False, True])
-def test_softmax_fused_step(last, rows=257):
+@pytest.mark.parametrize("tau", [0., .05])
+def test_softmax_fused_step(last, tau, rows=257):
     from nexttransformer.methods.memres_g16_momentum.kernels import Write
     torch.manual_seed(37)
-    site = MomentumSite(1536, () if last else FOUR_BAND, readout=last, softmax_read=True).cuda()
+    site = MomentumSite(1536, () if last else FOUR_BAND, readout=last, softmax_read=True, velocity_tau=tau).cuda()
     h, v, f = [torch.randn(rows, 1536, device="cuda", dtype=torch.bfloat16,
                            requires_grad=True) for _ in range(3)]
     with torch.no_grad():
@@ -106,3 +111,21 @@ def test_softmax_fused_step(last, rows=257):
 
     for fused, split in zip(run(True), run(False), strict=True):
         assert fused.isfinite().all() and torch.equal(fused, split)
+
+def test_soft_velocity_limits_empty_state_gradients():
+    from nexttransformer.methods.velres_soft_v import SoftVelocityVelRes
+    from nexttransformer.methods.chordres_update_soft_force import FORCE_TAU
+
+    assert SoftVelocityVelRes.velocity_tau == FORCE_TAU == .05
+    site = MomentumSite(64, readout=True, softmax_read=True, velocity_tau=FORCE_TAU).double()
+    h = torch.ones(4, 64, dtype=torch.double)
+    v = torch.zeros_like(h, requires_grad=True)
+    direction = torch.tensor([1., -1.] * 32, dtype=h.dtype).expand_as(h)
+    for q in (site(h, v)[0], site.terminal_read(h, v)):
+        torch.testing.assert_close(q, h)
+        (dv,) = torch.autograd.grad(q, v, direction)
+        torch.testing.assert_close(dv, direction / FORCE_TAU)
+    small = direction * 1e-4
+    expected = unit(h + small / (small.square().mean(-1, True) + FORCE_TAU**2).sqrt())
+    torch.testing.assert_close(site(h, small)[0], expected)
+    torch.testing.assert_close(site.terminal_read(h, small), expected)
