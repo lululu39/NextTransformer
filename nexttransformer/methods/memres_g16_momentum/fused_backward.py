@@ -13,7 +13,7 @@ from .kernels import _step_grad, _blend, _blend_grad, _gate_partials, _read, _re
 
 @triton.jit
 def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY_INV=None):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -35,7 +35,20 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
     unit = raw * ri
     dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
     dh = ri * (dq - tl.where(r2 >= 1.e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
-    if SOFTMAX:
+    if QUERY_INV is not None:
+        # The query affects both the mixture weights and the two normalized values.
+        da = tl.sum(dh * (vx - hx), 0) + tl.load(DC + c)
+        dz0 = da * mu * (1. - mu)
+        # An empty velocity makes the read independent of its weight.
+        dz0 = tl.where(m2 > 0., dz0, tl.load(DC + c) * mu * (1. - mu))
+        score_grad = dz0 * tl.load(W + lane, lane < D, 0.)
+        dx = (1. - mu) * dh - score_grad
+        dy = mu * dh + score_grad
+        dh = ih * (dx - hx * tl.where(h2 >= 1.e-12, tl.sum(dx * hx, 0) / D, 0.))
+        dm = iv * (dy - vx * (tl.sum(dy * vx, 0) / D))
+        tl.store(QUERY_INV + 2 * row, ih)
+        tl.store(QUERY_INV + 2 * row + 1, iv)
+    elif SOFTMAX:
         dh, dm, dmu = _blend_grad(hx, vx, ih, iv, h2, m2, mu, dh, D, TAU_SQ)
     elif RELATIVE:
         dh, dm, dmu = _relative_grad(h, m, h2, m2, mu, ratio, dh, D)
@@ -43,7 +56,8 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
         dm = mu * dh
         dmu = tl.sum(m * dh, 0)
     # Match separate BF16 read and write gradients before adding.
-    dm = dm.to(tl.bfloat16).to(tl.float32) + tl.load(AM + idx, lane < D, 0.).to(tl.float32)
+    if AM is not None:
+        dm = dm.to(tl.bfloat16).to(tl.float32) + tl.load(AM + idx, lane < D, 0.).to(tl.float32)
     tl.store(DM + idx, dm, lane < D)
     dz = DZ + row * (K + 1)
     tl.store(dz + K, inv)
@@ -52,7 +66,9 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
         block = tl.arange(0, 32)
         tl.store(dz + block, tl.load(DC + c + block, block < K, 0.), (block >= 4) & (block < K))
     dg = tl.full((BLOCK,), 0., tl.float32)
-    for k in tl.static_range(K):
+    if QUERY_INV is not None:
+        tl.store(dz, dz0)
+    for k in tl.static_range(1 if QUERY_INV is not None else 0, K):
         g = tl.load(DC + c + k)
         if k == 1 or k == 2:
             g *= _step_grad(tl.load(C + c + k), BOUNDED)
@@ -72,7 +88,8 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
         h = tl.load(H + idx, lane < D, 0., volatile=True).to(tl.float32)
     x = h * inv
     dh += inv * (dg - x * (tl.sum(dg * x, 0) / D))
-    dh = dh.to(tl.bfloat16).to(tl.float32) + tl.load(AH + idx, lane < D, 0.).to(tl.float32)
+    if AH is not None:
+        dh = dh.to(tl.bfloat16).to(tl.float32) + tl.load(AH + idx, lane < D, 0.).to(tl.float32)
     tl.store(DH + idx, dh, lane < D)
 
 
@@ -116,16 +133,38 @@ def _bias(DZ, PB, N, K: tl.constexpr):
     tl.store(PB + split * K + k, biases, k < K)
 
 
+@triton.jit
+def _query_partials(H, V, INV, DZ, PW, N, D: tl.constexpr, K: tl.constexpr):
+    # Only row zero uses V_norm - H_norm. Reconstruct one tile at a time.
+    col = tl.program_id(0) * 64 + tl.arange(0, 64)
+    split = tl.program_id(1)
+    acc = tl.full((64,), 0., tl.float32)
+    for i in range(8):
+        row = split * 256 + i * 32 + tl.arange(0, 32)
+        idx = row[:, None] * D + col[None, :]
+        mask = (row[:, None] < N) & (col[None, :] < D)
+        h = tl.load(H + idx, mask, 0.).to(tl.float32)
+        v = tl.load(V + idx, mask, 0.).to(tl.float32)
+        ih = tl.load(INV + 2 * row, row < N, 0.)
+        iv = tl.load(INV + 2 * row + 1, row < N, 0.)
+        g = tl.load(DZ + row * (K + 1), row < N, 0.)
+        acc += tl.sum((v * iv[:, None] - h * ih[:, None]) * g[:, None], 0)
+    tl.store(PW + split * K * D + col, acc, col < D)
+
+
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False):
+    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
         ctx.tau_sq = velocity_tau**2
         ctx.bounded_steps = bounded_steps
+        ctx.query_read = query_read
+        if query_read:
+            ctx.set_materialize_grads(False)
         k, d = w.shape
-        if (k not in (3, 4, 5, 8, 20, 21) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
+        if ((k not in (3, 4, 5, 8, 20, 21) and not (query_read and k == 1)) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
             raise ValueError("Momentum states and projection must share a device and matching dimensions")
         h, m = h.contiguous(), m.contiguous()
@@ -133,7 +172,7 @@ class ReadForWrite(torch.autograd.Function):
         c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, query_read, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
@@ -144,20 +183,31 @@ class ReadForWrite(torch.autograd.Function):
         n = h.numel() // d
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = w.new_empty((n, k + 1))
-        _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(), ah.contiguous(), am.contiguous(),
-                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, num_warps=1)
+        inv = w.new_empty((n, 2)) if ctx.query_read else None
+        if dq is None:
+            dq = torch.zeros_like(h)
+        if dc is None:
+            dc = torch.zeros_like(c)
+        _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(),
+                    ah.contiguous() if ah is not None else None, am.contiguous() if am is not None else None,
+                    dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu,
+                    ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, inv, num_warps=1)
         splits = triton.cdiv(n, 256)
         pw = w.new_empty((splits, k, d))
         pb = w.new_empty((splits, k))
-        if k <= 16:
-            # Compact and terminal sites need only one projection tile.
+        if k == 1:
+            db = dz[:, :1].sum(0)
+        elif k <= 16:
             _gate_partials[(triton.cdiv(d, 64), splits)](h, dz, pw, pb, n, d, k, 256, 32, 64)
-            return dh, dm, pw.sum(0), pb.sum(0), None, None, None, None, None
-        _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, k, n % 256 == 0, num_warps=4, num_stages=3)
-        _bias[(splits, 2)](dz, pb, n, k, num_warps=4)
-        # Preserve the original split after the first 16 bias rows.
-        db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
-        return dh, dm, pw.sum(0), db, None, None, None, None, None
+            db = pb.sum(0)
+        else:
+            _partials[(triton.cdiv(d, 128), splits)](h, dz, pw, n, d, k, n % 256 == 0, num_warps=4, num_stages=3)
+            _bias[(splits, 2)](dz, pb, n, k, num_warps=4)
+            # Preserve the original split after the first 16 bias rows.
+            db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
+        if ctx.query_read:
+            _query_partials[(triton.cdiv(d, 64), splits)](h, m, inv, dz, pw, n, d, k, num_warps=4)
+        return dh, dm, pw.sum(0), db, None, None, None, None, None, None
 
 
 def read_for_write(site, h, m):
