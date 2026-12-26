@@ -1,6 +1,6 @@
 # VelRes (Velocity Residual)
 
-The [unified VelRes model](../../../docs/runs/2026-12-25-velres.md) uses the four-band velocity write described below. The branch and terminal reads use a two-way softmax over normalized h and v, initialized at equal weights. The [full Dense preset](../../../configs/residual/velres.json) keeps the shared write and optimizer settings.
+The default [signed VelRes](../../../docs/runs/2026-12-25-velres-signed.md) uses a bounded signed velocity coefficient at all reads, including the terminal prediction. Use the [Dense preset](../../../configs/residual/velres_signed.json) or the [MoE port](../../../moe/methods/velres/). The [two-way softmax](../../../docs/runs/2026-12-25-velres.md) and original linear lookahead remain separate controls.
 
 ## Original signed lookahead control
 

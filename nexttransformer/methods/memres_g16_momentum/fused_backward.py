@@ -13,7 +13,7 @@ from .kernels import _read_states, _signed_grad, _step_grad, _blend, _blend_grad
 
 @triton.jit
 def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY_INV=None, SIGNED: tl.constexpr = False):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY_INV=None, SIGNED: tl.constexpr = False, DEFER_NORM: tl.constexpr = False):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -33,11 +33,14 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
         raw = h + (mu * ratio) * m
     else:
         raw = h + mu * m
-    r2 = tl.sum(raw * raw, 0) / D
-    ri = tl.rsqrt(tl.maximum(r2, 1.e-12))
-    unit = raw * ri
+    if DEFER_NORM:
+        unit = raw
+    else:
+        r2 = tl.sum(raw * raw, 0) / D
+        ri = tl.rsqrt(tl.maximum(r2, 1.e-12))
+        unit = raw * ri
     dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
-    dh = ri * (dq - tl.where(r2 >= 1.e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
+    dh = dq if DEFER_NORM else ri * (dq - tl.where(r2 >= 1.e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
     if QUERY_INV is not None:
         # The query affects both the mixture weights and the two normalized values.
         da = tl.sum(dh * (vx - hx), 0) + tl.load(DC + c)
@@ -161,7 +164,7 @@ def _query_partials(H, V, INV, DZ, PW, N, D: tl.constexpr, K: tl.constexpr):
 
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
+    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
@@ -169,6 +172,7 @@ class ReadForWrite(torch.autograd.Function):
         ctx.bounded_steps = bounded_steps
         ctx.query_read = query_read
         ctx.signed_read = signed_read
+        ctx.defer_norm = defer_norm
         if query_read:
             ctx.set_materialize_grads(False)
         k, d = w.shape
@@ -180,7 +184,7 @@ class ReadForWrite(torch.autograd.Function):
         c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, query_read, signed_read, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, query_read, signed_read, defer_norm, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
@@ -199,7 +203,7 @@ class ReadForWrite(torch.autograd.Function):
         _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(),
                     ah.contiguous() if ah is not None else None, am.contiguous() if am is not None else None,
                     dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu,
-                    ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, inv, ctx.signed_read, num_warps=1)
+                    ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, inv, ctx.signed_read, ctx.defer_norm, num_warps=1)
         splits = triton.cdiv(n, 256)
         pw = w.new_empty((splits, k, d))
         pb = w.new_empty((splits, k))
@@ -215,7 +219,7 @@ class ReadForWrite(torch.autograd.Function):
             db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
         if ctx.query_read:
             _query_partials[(triton.cdiv(d, 64), splits)](h, m, inv, dz, pw, n, d, k, num_warps=4)
-        return dh, dm, pw.sum(0), db, None, None, None, None, None, None, None
+        return dh, dm, pw.sum(0), db, None, None, None, None, None, None, None, None
 
 
 def read_for_write(site, h, m):

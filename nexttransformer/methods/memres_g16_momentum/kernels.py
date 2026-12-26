@@ -135,7 +135,7 @@ def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.c
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
           BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
           SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY: tl.constexpr = False,
-          SIGNED: tl.constexpr = False):
+          SIGNED: tl.constexpr = False, DEFER_NORM: tl.constexpr = False):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -180,14 +180,17 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         raw = h + (mu * ratio) * m
     else:
         raw = h + mu * m
-    r2 = tl.sum(raw * raw, 0) / D
-    ri = tl.rsqrt(tl.maximum(r2, 1e-12))
-    unit = raw * ri
+    if DEFER_NORM:
+        unit = raw
+    else:
+        r2 = tl.sum(raw * raw, 0) / D
+        ri = tl.rsqrt(tl.maximum(r2, 1.e-12))
+        unit = raw * ri
     if not BWD:
         tl.store(Q + idx, unit, lane < D)
     else:
         dq = tl.load(DQ + idx, lane < D, 0.).to(tl.float32)
-        dh = ri * (dq - tl.where(r2 >= 1e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
+        dh = dq if DEFER_NORM else ri * (dq - tl.where(r2 >= 1e-12, unit * (tl.sum(dq * unit, 0) / D), 0.))
         if SIGNED:
             dh, dm, dmu = _signed_grad(hx, vx, ih, iv, h2, mu, dh, D)
         elif SOFTMAX:
@@ -222,7 +225,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
+    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
@@ -231,13 +234,14 @@ class Read(torch.autograd.Function):
             raise ValueError("Use ReadForWrite for query reads")
         ctx.bounded_steps = bounded_steps
         ctx.signed_read = signed_read
+        ctx.defer_norm = defer_norm
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, ctx.defer_norm, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -249,7 +253,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, ctx.defer_norm, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -262,8 +266,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0], None, None, None, None, None, None, None
-        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None, None, None
+            return dh, dm, parts[0], biases[0], None, None, None, None, None, None, None, None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None, None, None, None
 
 
 @triton.jit

@@ -1,0 +1,6 @@
+{
+  "name": "velres",
+  "title": "VelRes (bounded signed lookahead)",
+  "options": {"init_std": 0.006},
+  "calibrate": "none"
+}

@@ -1,0 +1,41 @@
+{
+  "formula": "moe-matmul-measured-attention-rule-v1",
+  "method": "velres",
+  "track": "d1024-240tpp",
+  "model_hash": "307fbec612b09008295dc2748ec3bc87f8f364efd008ae1fbcea1d5ce4e2e74c",
+  "torch": "2.9.1",
+  "source": {
+    "files": {
+      "moe/model.py": "e5facb8a024ebac4d5b30bd320a0f381c76041589d1fe0e8e284def1ebb575c6",
+      "moe/optim.py": "ffe1e09b6a7f690b7058237e30774d2bcb0ede1c8a788a4deaf64537ce3515e7",
+      "moe/plugins.py": "4c39c26509a07cb866dd797ae483fb7a0554d7b08bb786416e0ae810d68eb2d5",
+      "moe/compute.py": "ae8c90faffcb5944a24d3bf9254b2770759e3261816d87f252880ece68d2d78c",
+      "moe/spec.py": "918161de04dd30cd62354ebdee12cabf2d54146075a8156e2873dd3c2c5f0f6c",
+      "moe/methods/velres/__init__.py": "36566e2b15ae683056a61878c3e3d106bcc7a495dd49cc2ded02fde0e9381a81",
+      "moe/methods/chord/__init__.py": "a9944801538e44b1dabf11a3896a6b6f5f5c647dc5593d9e5a23361e3e593db1",
+      "moe/methods/chord/loss.py": "5136fe6e599f6cd3aa25f8cc0e908fc10bdfd7994d7ab8cbbab6c45a4a55dd6d",
+      "nexttransformer/methods/memres_g16_momentum/__init__.py": "5ba19b062557bb431e846fedd4b0e8fcf420550cab696f5be4b707735c650e0d",
+      "nexttransformer/methods/memres_g16_momentum/fused_backward.py": "b2507dd575635dc37d87a06774dd710dc12d3db2c522d0b3a69f1a88f49d3562",
+      "nexttransformer/methods/memres_g16_momentum/kernels.py": "a691f6ce2b401aa38aea5029d047db6503995cd01943d1bad6db5bdd00f5ef6c"
+    },
+    "sha256": "2f5e33cd0f726a2bd0f0f239c3db3f7adb8702f9600c054b7a9567af11356de2"
+  },
+  "flops_per_token": 1697163264.0,
+  "matmul_per_token": 1470627840.0,
+  "attention_per_token": 226535424.0,
+  "per_block": null,
+  "training_flops": 5.781312700514147e+19,
+  "parameters": {
+    "total": 4707869162,
+    "active": 347890154,
+    "embedding": 102760448,
+    "head": 102760448,
+    "active_non_embedding": 142369258,
+    "total_non_embedding": 4502348266
+  },
+  "anchor_flops_per_token": 1694558208.0,
+  "relative_gap": 0.0015373068848869575,
+  "admitted": true,
+  "knob": "none",
+  "created": "2026-12-26"
+}

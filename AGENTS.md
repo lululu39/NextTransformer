@@ -35,18 +35,25 @@ artifacts directly. Each Dense or MoE budget has its own metric definitions and 
 
 - Call the method **VelRes (Velocity Residual)**. Use `velres` in new run names.
   Preserve the existing `memres_*_momentum*` method IDs, checkpoint keys and historical run names.
-- Predict all new VelRes residual control scalars per token from the current h,
-  including the velocity projection strength and the final readout coefficient.
-  Reserve static controls for explicitly requested ablations. Reuse the existing
-  gate normalization and final RMSNorm.
+- Use [signed VelRes](configs/residual/velres_signed.json) by default. Predict controls
+  per token from h. Use the same bounded signed read (μ = 2 tanh(z/2), velocity
+  τ = 0.05) at sublayers and after the last position update. Keep the identity
+  path in h, two directional gains in [0, 2] initialized at 0.05, four-band G16
+  retention and the unprojected velocity write. Reuse the final RMSNorm once.
+- For new ports, follow the corresponding Chord backbone, initialization order
+  and optimizer grouping. [MoE VelRes](moe/configs/d1024-240tpp/velres.json)
+  uses the native learned RMSNorm and GatedNorm on each read, including the head.
+  Its matrices use MuonH with normal initialization (std 0.006) and its biases
+  and scales use Adam. Keep zero initial velocity, zero read biases and 0.01
+  modulation scales. Dense retains its original zero-matrix initialization.
 - Use the shared `MomentumSite.step` for every new VelRes integration,
-  including Dense, MoE and recursive blocks. All five presets use the fused
+  including Dense, MoE and recursive blocks. Use the fused
   backward for CUDA BF16 training. Keep existing runs and their resumes on
   their pinned code, including four-band run `a1023078` at `649713d`.
 
 ## Dense residual research on this fork
 
-- Use [VelRes (four-band G16)](configs/residual/memres_g16_momentum.json) for
+- Use [signed VelRes (four-band G16)](configs/residual/velres_signed.json) for
   new Dense residual-memory runs. Start h at the smear output and m at zero.
   Keep the single normalized lookahead, raw branch output and directional
   position steps. Add the full displacement to h and write it to retained

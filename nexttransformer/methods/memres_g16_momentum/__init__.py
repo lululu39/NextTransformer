@@ -13,7 +13,7 @@ frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
 def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, softmax_read=False,
-                   velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
+                   velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
     """Normalize the gate input and the lookahead separately, once each."""
     x = h.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
@@ -63,7 +63,8 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
         raw = x + mu * m
     else:
         raw = x + mu * m
-    q = raw * raw.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
+    # On MoE, the native learned RMSNorm is the only normalization of the mixture.
+    q = raw if defer_norm else raw * raw.square().mean(-1, keepdim=True).clamp_min(1e-12).rsqrt()
     return q.to(h.dtype), controls
 
 
@@ -104,7 +105,7 @@ class MomentumSite(nn.Module):
     """One sublayer. An empty retention tuple selects the final position-only write."""
 
     def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False,
-                 softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False):
+                 softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
         super().__init__()
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
@@ -120,6 +121,9 @@ class MomentumSite(nn.Module):
         self.bounded_steps = bounded_steps
         self.query_read = query_read
         self.signed_read = signed_read
+        self.defer_norm = defer_norm
+        if defer_norm and not signed_read:
+            raise ValueError("Only the signed read delegates to a native RMSNorm")
         if signed_read and (softmax_read or relative_mu or query_read or velocity_tau <= 0):
             raise ValueError("Signed reads use a soft velocity and a position-only gate")
         self.post_write_read = readout and (softmax_read or signed_read)
@@ -167,7 +171,8 @@ class MomentumSite(nn.Module):
         fuse = (for_write and use_cuda and self.training and torch.is_grad_enabled()
                 and memory.dtype == h.dtype and memory is not h and h.numel() > 0)
         # Sum gradients of shared scales in FP32 before rounding back to BF16.
-        mix = self.mix_scales.float() if fuse else self.mix_scales
+        promote = fuse or (use_cuda and self.defer_norm)
+        mix = self.mix_scales.float() if promote else self.mix_scales
         scales = [mix[:1].expand(2)] if self.query_read else [mix[:1], mix[1:2].expand(2)]
         biases = [self.mu, self.steps]
         if self.rates:
@@ -192,16 +197,18 @@ class MomentumSite(nn.Module):
             weight = weight.float() * scale
             q, controls, h, memory = ReadForWrite.apply(
                 h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu, self.softmax_read, self.velocity_tau,
-                self.bounded_steps, False, self.signed_read,
+                self.bounded_steps, False, self.signed_read, self.defer_norm,
             )
         else:
-            weight = weight * scale
+            weight = (weight.float() if promote else weight) * scale
+            if promote:
+                bias = bias.float()
             read = reference_read
             if use_cuda:
                 from .kernels import Read
                 read = Read.apply
             q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu, self.softmax_read,
-                               self.velocity_tau, self.bounded_steps, False, self.signed_read)
+                               self.velocity_tau, self.bounded_steps, False, self.signed_read, self.defer_norm)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
@@ -226,7 +233,7 @@ class MomentumSite(nn.Module):
             return self._query(h, memory, weight.to(dtype), self.gamma_bias.to(dtype))[0]
         weight = weight.to(dtype) * self.mix_scales[2:].to(dtype)
         return read(h, memory, weight, self.gamma_bias.to(dtype), False, False, self.softmax_read,
-                    self.velocity_tau, False, False, self.signed_read)[0]
+                    self.velocity_tau, False, False, self.signed_read, self.defer_norm)[0]
 
     def step(self, h, memory, branch, *args, **kwargs):
         """Run one attention or FFN branch and route both state gradients through its read."""
