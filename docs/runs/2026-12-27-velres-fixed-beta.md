@@ -66,3 +66,15 @@ The queued 64,973-step MoE plan follows both controls.
 Eight-rank checks covered fused and split gradients at 257 and 16,384 tokens
 per rank, initialization and optimizer parity on shared parameters, capped
 CORE-22 scoring and a subsequent sharded forward and backward pass.
+
+## Extension to 24,000 updates
+
+After the early stop of [Alternating G16](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/f785d99f),
+continue [fixed β = 1](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a284ef37)
+from the verified step-8,000 checkpoint on the same pinned revision and W&B
+run. Restore the optimizer, RNGs and eight data cursors. Keep the original
+46,875-update schedule without restarting warmup. The extension adds 16,000
+updates for a cumulative 25,165,824,000 input tokens. Compare periodic BPB and
+the additional full CORE-22 scores at 16K and 24K to the matching signed
+VelRes steps. Keep the 8K snapshot and save the 24K endpoint. The existing
+β = 0 screen and MoE plan follow this extension.
