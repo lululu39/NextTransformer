@@ -1,0 +1,12 @@
+{
+  "name": "velres_signed_beta1",
+  "family": "residual",
+  "title": "VelRes (fixed beta = 1)",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

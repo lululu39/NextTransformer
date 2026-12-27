@@ -99,7 +99,7 @@
     "cost_record": "moe/evidence/costs/d1024-240tpp/velres.json",
     "flops_per_token": 1697163264.0,
     "relative_gap": 0.0015373068848869575,
-    "source_sha256": "2f5e33cd0f726a2bd0f0f239c3db3f7adb8702f9600c054b7a9567af11356de2",
+    "source_sha256": "ab2081a7abff5bfa91cc65cc2c1a80e1be85c828e22ee800c107c94465122410",
     "torch": "2.9.1"
   }
 }

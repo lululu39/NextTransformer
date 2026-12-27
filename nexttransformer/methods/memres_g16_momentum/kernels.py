@@ -277,7 +277,7 @@ def _pair(a, b, c, d):
 
 @triton.jit
 def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
-           K: tl.constexpr, BLOCK: tl.constexpr, ETA_FIRST: tl.constexpr, BWD: tl.constexpr):
+           K: tl.constexpr, BLOCK: tl.constexpr, ETA_FIRST: tl.constexpr, BWD: tl.constexpr, FIXED_BETA: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
@@ -298,7 +298,21 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
         dh = tl.load(GH + idx, mask, 0.).to(tl.float32)
         ds = dh
         dm = tl.full((BLOCK,), 0., tl.float32)
-    if K == 4:
+    if FIXED_BETA is not None:
+        # Four controls: mu, perpendicular gain, parallel gain and activated eta.
+        eta = tl.load(C + c + 3)
+        if BWD:
+            gm = tl.load(GM + idx, mask, 0.).to(tl.float32)
+            if FIXED_BETA == 1:
+                dm = gm
+            ds = dh + eta * gm
+            tl.store(DC + c + 3, tl.sum(step * gm, 0))
+        else:
+            velocity = eta * step
+            if FIXED_BETA == 1:
+                velocity += m
+            tl.store(MN + idx, velocity, mask)
+    elif K == 4:
         # Terminal readout uses the incoming velocity and the same BF16 position as A.
         gamma = tl.load(C + c + 3)
         if BWD:
@@ -381,18 +395,22 @@ _WRITE_WARPS = {256: 1, 384: 1, 1024: 2, 1536: 2}
 
 class Write(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, force, controls, eta_first):
+    def forward(ctx, h, m, force, controls, eta_first, fixed_beta=None):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d, k = h.size(-1), controls.size(-1)
         groups = 16 if k == 21 else k - 4
         if k not in (3, 4, 5, 8, 20, 21) or (k > 4 and d % groups) or (k == 21 and eta_first):
             raise ValueError("Invalid Momentum control count or group width")
         ctx.grid = (h.numel() // d,)
+        if fixed_beta is not None and (k != 4 or fixed_beta not in (0, 1)):
+            raise ValueError("Fixed retention requires four controls and beta in {0, 1}")
+        ctx.fixed_beta = fixed_beta
         ctx.sizes = d, k, triton.next_power_of_2(d), eta_first
         ctx.warps = _WRITE_WARPS.get(d, 4)
-        hn, mn = torch.empty_like(h), None if k <= 4 else torch.empty_like(m)
+        hn = torch.empty_like(h)
+        mn = torch.empty_like(m) if k > 4 or fixed_beta is not None else None
         _write[ctx.grid](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                         *ctx.sizes, False, num_warps=ctx.warps)
+                         *ctx.sizes, False, ctx.fixed_beta, num_warps=ctx.warps)
         ctx.save_for_backward(h, m, force, controls)
         return hn, mn
 
@@ -402,5 +420,5 @@ class Write(torch.autograd.Function):
         dh, dm, df, dc = map(torch.empty_like, ctx.saved_tensors)
         _write[ctx.grid](h, m, force, controls, None, None, gh.contiguous(),
                          gm.contiguous() if gm is not None else None, dh, dm, df, dc,
-                         *ctx.sizes, True, num_warps=ctx.warps)
-        return dh, dm, df, dc, None
+                         *ctx.sizes, True, ctx.fixed_beta, num_warps=ctx.warps)
+        return dh, dm, df, dc, None, None

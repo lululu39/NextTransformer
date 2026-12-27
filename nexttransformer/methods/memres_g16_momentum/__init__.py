@@ -68,7 +68,7 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
     return q.to(h.dtype), controls
 
 
-def reference_write(h, memory, force, controls, eta_first):
+def reference_write(h, memory, force, controls, eta_first, fixed_beta=None):
     """Add the same FP32 step to the position and, scaled by eta, to retained memory."""
     f, m = force.to(controls.dtype), memory.to(controls.dtype)
     perp, par = controls[..., 1:3].split(1, -1)
@@ -78,6 +78,9 @@ def reference_write(h, memory, force, controls, eta_first):
     x = position.to(h.dtype)
     if controls.size(-1) == 3:
         return x, None
+    if fixed_beta is not None:
+        velocity = controls[..., 3:4] * step
+        return x, (velocity + m if fixed_beta else velocity).to(memory.dtype)
     if controls.size(-1) == 4:
         # ReferenceLM._readout applies the existing final RMSNorm.
         return (x + controls[..., 3:4] * m).to(h.dtype), None
@@ -102,11 +105,15 @@ def reference_write(h, memory, force, controls, eta_first):
 
 
 class MomentumSite(nn.Module):
-    """One sublayer. An empty retention tuple selects the final position-only write."""
+    """One sublayer. Velocity writes use dynamic gates, static gates or a fixed retention endpoint."""
 
-    def __init__(self, width, rates=(), static_beta=False, *, project=False, readout=False, relative_mu=False,
+    def __init__(self, width, rates=(), static_beta=False, *, fixed_beta=None, project=False, readout=False, relative_mu=False,
                  softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
         super().__init__()
+        if fixed_beta is not None and (fixed_beta not in (0, 1) or rates or static_beta or readout):
+            raise ValueError("Fixed retention must be 0 or 1 and replaces the beta gates")
+        self.fixed_beta = fixed_beta
+        self.writes_velocity = bool(rates) or fixed_beta is not None
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
         if project and (len(rates) != 16 or static_beta):
@@ -130,14 +137,14 @@ class MomentumSite(nn.Module):
         if query_read and not (softmax_read and velocity_tau > 0 and bounded_steps and not project and not static_beta):
             raise ValueError("Shared queries require the bounded soft-velocity layout")
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
-        rows = 3 + int(bool(rates)) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
+        rows = 3 + int(self.writes_velocity) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
         self.mu = nn.Parameter(torch.empty(1))
         self.steps = nn.Parameter(torch.empty(2))
         self.token_weight = nn.Parameter(torch.empty(rows, width))
         # The query rows are direct dot products. Keep the step and write scales.
-        n_scales = 1 + int(bool(rates)) if query_read else (3 if rates or readout else 2)
+        n_scales = 1 + int(self.writes_velocity) if query_read else (3 if self.writes_velocity or readout else 2)
         self.mix_scales = nn.Parameter(torch.empty(n_scales))
-        if rates:
+        if self.writes_velocity:
             self.write_bias = nn.Parameter(torch.empty(1 + len(rates) + int(project)))
         if readout:
             self.gamma_bias = nn.Parameter(torch.empty(1))
@@ -158,7 +165,7 @@ class MomentumSite(nn.Module):
         self.mix_scales.fill_(.01)
         if self.readout:
             self.gamma_bias.zero_()
-        if self.rates:
+        if self.writes_velocity:
             logits = [math.log(p / (1. - p)) for p in self.rates]
             logits.insert(0 if self.eta_first else 1, 0.)
             if self.project:
@@ -175,7 +182,7 @@ class MomentumSite(nn.Module):
         mix = self.mix_scales.float() if promote else self.mix_scales
         scales = [mix[:1].expand(2)] if self.query_read else [mix[:1], mix[1:2].expand(2)]
         biases = [self.mu, self.steps]
-        if self.rates:
+        if self.writes_velocity:
             count = self.token_weight.size(0) - 3
             scales.append(mix[-1:].expand(count))
             biases.append(self.write_bias[:count])
@@ -243,7 +250,7 @@ class MomentumSite(nn.Module):
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Write
             write = Write.apply
-        position, velocity = write(h, memory, force, controls, self.eta_first)
+        position, velocity = write(h, memory, force, controls, self.eta_first, self.fixed_beta)
         if self.post_write_read:
             return self.terminal_read(position, memory), None
         return position, velocity
@@ -256,6 +263,7 @@ def _embedding_reset_by_shell():
 class GroupMomentum(ReferenceLM):
     rates = FOUR_BAND
     static_beta = False
+    fixed_beta = None
     project_velocity = False
     velocity_readout = False
     relative_mu = False
@@ -273,8 +281,10 @@ class GroupMomentum(ReferenceLM):
             if isinstance(module, nn.Embedding):
                 module.reset_parameters = _embedding_reset_by_shell
         count = 2 * len(self.transformer.h)
+        rates = self.rates if self.fixed_beta is None else ()
         self.residual_maps = nn.ModuleList(
-            MomentumSite(config.width, self.rates if i < count - 1 else (), self.static_beta,
+            MomentumSite(config.width, rates if i < count - 1 else (), self.static_beta,
+                         fixed_beta=self.fixed_beta if i < count - 1 else None,
                          project=self.project_velocity and i < count - 1,
                          readout=self.velocity_readout and i == count - 1,
                          relative_mu=self.relative_mu, softmax_read=self.softmax_read,
