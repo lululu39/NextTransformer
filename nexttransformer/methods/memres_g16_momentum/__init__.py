@@ -13,7 +13,7 @@ frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
 
 def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, softmax_read=False,
-                   velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
+                   velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False, write_start=3):
     """Normalize the gate input and the lookahead separately, once each."""
     x = h.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
@@ -28,14 +28,14 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
             z = torch.cat((z, F.linear(x, weight[1:]) * inv + bias[1:]), -1)
     else:
         z = F.linear(x, weight) * inv + bias
-    steps = 2 * z[..., 1:3].sigmoid() if bounded_steps else F.softplus(z[..., 1:3])
-    if weight.size(0) <= 3 or readout:
+    steps = 2 * z[..., 1:write_start].sigmoid() if bounded_steps else F.softplus(z[..., 1:write_start])
+    if weight.size(0) <= write_start or readout:
         mu = z[..., :1]
-        # The optional fourth row is a signed readout, on the same scale as mu.
-        controls = torch.cat((mu, steps, z[..., 3:]) if readout else (mu, steps), -1)
+        # The optional readout row uses the same scale as mu.
+        controls = torch.cat((mu, steps, z[..., write_start:]) if readout else (mu, steps), -1)
     else:
         # Keep the two original logit views for the reference backward and cost trace.
-        controls = torch.cat((z[..., :1], steps, z[..., 3:4].sigmoid(), z[..., 4:]), -1)
+        controls = torch.cat((z[..., :1], steps, z[..., write_start:write_start + 1].sigmoid(), z[..., write_start + 1:]), -1)
         mu = z[..., :1]
     if signed_read:
         mu = 2 * torch.tanh(mu * .5)
@@ -68,33 +68,36 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
     return q.to(h.dtype), controls
 
 
-def reference_write(h, memory, force, controls, eta_first, fixed_beta=None, beta_scale=1.):
+def reference_write(h, memory, force, controls, eta_first, fixed_beta=None, beta_scale=1., write_start=3):
     """Add the same FP32 step to the position and, scaled by eta, to retained memory."""
     f, m = force.to(controls.dtype), memory.to(controls.dtype)
-    perp, par = controls[..., 1:3].split(1, -1)
-    along = (f * m).mean(-1, keepdim=True) / m.square().mean(-1, keepdim=True).clamp_min(1e-12)
-    step = perp * f + ((par - perp) * along) * m
+    if write_start == 2:
+        step = controls[..., 1:2] * f
+    else:
+        perp, par = controls[..., 1:3].split(1, -1)
+        along = (f * m).mean(-1, keepdim=True) / m.square().mean(-1, keepdim=True).clamp_min(1e-12)
+        step = perp * f + ((par - perp) * along) * m
     position = h.to(step.dtype) + step
     x = position.to(h.dtype)
-    if controls.size(-1) == 3:
+    if controls.size(-1) == write_start:
         return x, None
     if fixed_beta is not None:
-        velocity = controls[..., 3:4] * step
+        velocity = controls[..., write_start:write_start + 1] * step
         return x, (velocity + m if fixed_beta else velocity).to(memory.dtype)
-    if controls.size(-1) == 4:
+    if controls.size(-1) == write_start + 1:
         # ReferenceLM._readout applies the existing final RMSNorm.
-        return (x + controls[..., 3:4] * m).to(h.dtype), None
+        return (x + controls[..., write_start:write_start + 1] * m).to(h.dtype), None
     # The projected G16 variants append a single logit to the 20 native controls.
     projected = controls.size(-1) == 21
     if projected:
         strength = controls[..., -1:].sigmoid()
         controls = controls[..., :-1]
     if eta_first:
-        eta = controls[..., 3:4]
-        beta = controls[..., 4:].sigmoid()
+        eta = controls[..., write_start:write_start + 1]
+        beta = controls[..., write_start + 1:].sigmoid()
     else:
-        beta = torch.cat((controls[..., 3:4], controls[..., 5:].sigmoid()), -1)
-        eta = controls[..., 4:5].sigmoid()
+        beta = torch.cat((controls[..., write_start:write_start + 1], controls[..., write_start + 2:].sigmoid()), -1)
+        eta = controls[..., write_start + 1:write_start + 2].sigmoid()
     if beta_scale != 1.:
         beta = beta * beta_scale
     prior = m * beta.repeat_interleave(h.size(-1) // beta.size(-1), -1)
@@ -110,11 +113,15 @@ class MomentumSite(nn.Module):
     """One sublayer. Velocity writes use dynamic gates, static gates or a fixed retention endpoint."""
 
     def __init__(self, width, rates=(), static_beta=False, *, fixed_beta=None, beta_scale=1., project=False,
-                 readout=False, relative_mu=False,
+                 readout=False, relative_mu=False, unsplit=False,
                  softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
         super().__init__()
         if fixed_beta is not None and (fixed_beta not in (0, 1) or rates or static_beta or readout):
             raise ValueError("Fixed retention must be 0 or 1 and replaces the beta gates")
+        if unsplit and (not signed_read or static_beta or project or (rates and len(rates) != 16)):
+            raise ValueError("Unsplit VelRes uses the signed read and fixed or dynamic G16 retention")
+        # μ, then one or two position gains, then the unchanged write controls.
+        self.write_start = 2 if unsplit else 3
         self.fixed_beta = fixed_beta
         self.beta_scale = beta_scale
         self.writes_velocity = bool(rates) or fixed_beta is not None
@@ -141,9 +148,9 @@ class MomentumSite(nn.Module):
         if query_read and not (softmax_read and velocity_tau > 0 and bounded_steps and not project and not static_beta):
             raise ValueError("Shared queries require the bounded soft-velocity layout")
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
-        rows = 3 + int(self.writes_velocity) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
+        rows = self.write_start + int(self.writes_velocity) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
         self.mu = nn.Parameter(torch.empty(1))
-        self.steps = nn.Parameter(torch.empty(2))
+        self.steps = nn.Parameter(torch.empty(self.write_start - 1))
         self.token_weight = nn.Parameter(torch.empty(rows, width))
         # The query rows are direct dot products. Keep the step and write scales.
         n_scales = 1 + int(self.writes_velocity) if query_read else (3 if self.writes_velocity or readout else 2)
@@ -156,14 +163,14 @@ class MomentumSite(nn.Module):
 
     @property
     def eta_first(self):
-        # The dynamic G16 checkpoints store beta[0], eta, beta[1:] in that order.
+        # Dynamic G16 stores beta[0], eta, beta[1:] after the read and gain rows.
         # The smaller projections and static control store eta before all betas.
         return len(self.rates) != 16 or self.static_beta
 
     @torch.no_grad()
     def reset_parameters(self):
         self.mu.zero_()
-        # Invert the activation so both gains still start at 0.05.
+        # Invert the activation so each gain starts at 0.05.
         self.steps.fill_(math.log(.05 / 1.95) if self.bounded_steps else math.log(math.expm1(.05)))
         self.token_weight.zero_()
         self.mix_scales.fill_(.01)
@@ -185,10 +192,10 @@ class MomentumSite(nn.Module):
         # Sum gradients of shared scales in FP32 before rounding back to BF16.
         promote = fuse or (use_cuda and self.defer_norm)
         mix = self.mix_scales.float() if promote else self.mix_scales
-        scales = [mix[:1].expand(2)] if self.query_read else [mix[:1], mix[1:2].expand(2)]
+        scales = [mix[:1].expand(2)] if self.query_read else [mix[:1], mix[1:2].expand(self.write_start - 1)]
         biases = [self.mu, self.steps]
         if self.writes_velocity:
-            count = self.token_weight.size(0) - 3
+            count = self.token_weight.size(0) - self.write_start
             scales.append(mix[-1:].expand(count))
             biases.append(self.write_bias[:count])
         elif self.readout and not self.post_write_read:
@@ -197,7 +204,7 @@ class MomentumSite(nn.Module):
         scale = torch.cat(scales)[:, None]
         bias = torch.cat(biases)
         # VelRes uses the last projection row only after the MLP writes its position.
-        weight = self.token_weight[:3] if self.post_write_read else self.token_weight
+        weight = self.token_weight[:self.write_start] if self.post_write_read else self.token_weight
         if self.query_read:
             if use_cuda:
                 weight = weight.float()
@@ -209,7 +216,7 @@ class MomentumSite(nn.Module):
             weight = weight.float() * scale
             q, controls, h, memory = ReadForWrite.apply(
                 h, memory, weight.contiguous(), bias.float(), self.readout, self.relative_mu, self.softmax_read, self.velocity_tau,
-                self.bounded_steps, False, self.signed_read, self.defer_norm,
+                self.bounded_steps, False, self.signed_read, self.defer_norm, self.write_start,
             )
         else:
             weight = (weight.float() if promote else weight) * scale
@@ -220,7 +227,7 @@ class MomentumSite(nn.Module):
                 from .kernels import Read
                 read = Read.apply
             q, controls = read(h, memory, weight, bias, self.readout, self.relative_mu, self.softmax_read,
-                               self.velocity_tau, self.bounded_steps, False, self.signed_read, self.defer_norm)
+                               self.velocity_tau, self.bounded_steps, False, self.signed_read, self.defer_norm, self.write_start)
         if self.static_beta:
             controls = torch.cat((controls, self.write_bias[1:].expand(*controls.shape[:-1], -1)), -1)
         return (q, controls, h, memory) if for_write else (q, controls)
@@ -239,7 +246,7 @@ class MomentumSite(nn.Module):
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Read
             read = Read.apply
-        weight = self.token_weight[3:]
+        weight = self.token_weight[self.write_start:]
         dtype = torch.float32 if h.dtype == torch.bfloat16 else weight.dtype
         if self.query_read:
             return self._query(h, memory, weight.to(dtype), self.gamma_bias.to(dtype))[0]
@@ -255,7 +262,7 @@ class MomentumSite(nn.Module):
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Write
             write = Write.apply
-        position, velocity = write(h, memory, force, controls, self.eta_first, self.fixed_beta, self.beta_scale)
+        position, velocity = write(h, memory, force, controls, self.eta_first, self.fixed_beta, self.beta_scale, self.write_start)
         if self.post_write_read:
             return self.terminal_read(position, memory), None
         return position, velocity
@@ -268,6 +275,7 @@ def _embedding_reset_by_shell():
 class GroupMomentum(ReferenceLM):
     rates = FOUR_BAND
     static_beta = False
+    unsplit = False
     fixed_beta = None
     beta_scale = 1.
     project_velocity = False
@@ -290,7 +298,7 @@ class GroupMomentum(ReferenceLM):
         rates = self.rates if self.fixed_beta is None else ()
         self.residual_maps = nn.ModuleList(
             MomentumSite(config.width, rates if i < count - 1 else (), self.static_beta,
-                         fixed_beta=self.fixed_beta if i < count - 1 else None,
+                         unsplit=self.unsplit, fixed_beta=self.fixed_beta if i < count - 1 else None,
                          beta_scale=self.beta_scale if i < count - 1 else 1.,
                          project=self.project_velocity and i < count - 1,
                          readout=self.velocity_readout and i == count - 1,

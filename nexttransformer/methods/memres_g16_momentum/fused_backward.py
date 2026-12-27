@@ -13,7 +13,7 @@ from .kernels import _read_states, _signed_grad, _step_grad, _blend, _blend_grad
 
 @triton.jit
 def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, BLOCK: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
-          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY_INV=None, SIGNED: tl.constexpr = False, DEFER_NORM: tl.constexpr = False):
+          SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY_INV=None, SIGNED: tl.constexpr = False, DEFER_NORM: tl.constexpr = False, WRITE: tl.constexpr = 3):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -78,7 +78,7 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
         tl.store(dz, dz0)
     for k in tl.static_range(1 if QUERY_INV is not None else 0, K):
         g = tl.load(DC + c + k)
-        if k == 1 or k == 2:
+        if k == 1 or (k == 2 and WRITE == 3):
             g *= _step_grad(tl.load(C + c + k), BOUNDED)
         elif k == 0:
             g += dmu
@@ -86,13 +86,13 @@ def _back(H, M, W, C, DQ, DC, AH, AM, DH, DM, DZ, D: tl.constexpr, K: tl.constex
                 g *= 1. - .25 * mu * mu
             elif SOFTMAX:
                 g *= mu * (1. - mu)
-        elif k == 3 and not READOUT:
-            gate = tl.load(C + c + 3)
+        elif k == WRITE and not READOUT:
+            gate = tl.load(C + c + k)
             g *= gate * (1. - gate)
         if k < 4:
             tl.store(dz + k, g)
         dg += g * tl.load(W + k * D + lane, lane < D, 0.)
-    if BOUNDED and K == 20 and D == 1536:
+    if BOUNDED and (K == 20 or K == 19) and D == 1536:
         # Reload this immutable row late to shorten its live range across the gate reduction.
         # Use the same lane layout and FP32 arithmetic as the original load.
         h = tl.load(H + idx, lane < D, 0., volatile=True).to(tl.float32)
@@ -164,7 +164,7 @@ def _query_partials(H, V, INV, DZ, PW, N, D: tl.constexpr, K: tl.constexpr):
 
 class ReadForWrite(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
+    def forward(ctx, h, m, w, b, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False, write_start=3):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
@@ -173,10 +173,12 @@ class ReadForWrite(torch.autograd.Function):
         ctx.query_read = query_read
         ctx.signed_read = signed_read
         ctx.defer_norm = defer_norm
+        ctx.write_start = write_start
         if query_read:
             ctx.set_materialize_grads(False)
         k, d = w.shape
-        if ((k not in (3, 4, 5, 8, 20, 21) and not (query_read and k == 1)) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
+        sizes = (2, 3, 19) if write_start == 2 else (3, 4, 5, 8, 20, 21)
+        if ((k not in sizes and not (query_read and k == 1)) or m.shape != h.shape or d != h.size(-1) or b.shape != (k,)
                 or m.device != h.device or w.device != h.device or b.device != h.device):
             raise ValueError("Momentum states and projection must share a device and matching dimensions")
         h, m = h.contiguous(), m.contiguous()
@@ -184,7 +186,7 @@ class ReadForWrite(torch.autograd.Function):
         c = w.new_empty((*h.shape[:-1], k))
         q = torch.empty_like(h)
         _read[(n,)](h, m, w, b, q, c, None, None, None, None, None,
-                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, query_read, signed_read, defer_norm, num_warps=1)
+                    d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, query_read, signed_read, defer_norm, write_start, num_warps=1)
         ctx.save_for_backward(h, m, w, c)
         return q, c, h, m
 
@@ -203,7 +205,7 @@ class ReadForWrite(torch.autograd.Function):
         _back[(n,)](h, m, w, c, dq.contiguous(), dc.contiguous(),
                     ah.contiguous() if ah is not None else None, am.contiguous() if am is not None else None,
                     dh, dm, dz, d, k, GATE_EPS, triton.next_power_of_2(d), ctx.readout, ctx.relative_mu,
-                    ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, inv, ctx.signed_read, ctx.defer_norm, num_warps=1)
+                    ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, inv, ctx.signed_read, ctx.defer_norm, ctx.write_start, num_warps=1)
         splits = triton.cdiv(n, 256)
         pw = w.new_empty((splits, k, d))
         pb = w.new_empty((splits, k))
@@ -219,7 +221,7 @@ class ReadForWrite(torch.autograd.Function):
             db = torch.cat((pb[:, :16].contiguous().sum(0), pb[:, 16:].contiguous().sum(0)))
         if ctx.query_read:
             _query_partials[(triton.cdiv(d, 64), splits)](h, m, inv, dz, pw, n, d, k, num_warps=4)
-        return dh, dm, pw.sum(0), db, None, None, None, None, None, None, None, None
+        return dh, dm, pw.sum(0), db, None, None, None, None, None, None, None, None, None
 
 
 def read_for_write(site, h, m):

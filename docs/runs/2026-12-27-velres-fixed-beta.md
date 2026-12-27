@@ -78,3 +78,7 @@ updates for a cumulative 25,165,824,000 input tokens. Compare periodic BPB and
 the additional full CORE-22 scores at 16K and 24K to the matching signed
 VelRes steps. Keep the 8K snapshot and save the 24K endpoint. The existing
 β = 0 screen and MoE plan follow this extension.
+
+The extension ended early at logged update 8,600 by request. The last
+complete checkpoint was 8,500. The paired 8K results above are unchanged.
+The [single-gain experiments](2026-12-27-velres-unsplit.md) follow this run.

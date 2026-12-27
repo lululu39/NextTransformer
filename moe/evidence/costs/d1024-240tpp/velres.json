@@ -14,11 +14,11 @@
       "moe/methods/velres/__init__.py": "36566e2b15ae683056a61878c3e3d106bcc7a495dd49cc2ded02fde0e9381a81",
       "moe/methods/chord/__init__.py": "a9944801538e44b1dabf11a3896a6b6f5f5c647dc5593d9e5a23361e3e593db1",
       "moe/methods/chord/loss.py": "5136fe6e599f6cd3aa25f8cc0e908fc10bdfd7994d7ab8cbbab6c45a4a55dd6d",
-      "nexttransformer/methods/memres_g16_momentum/__init__.py": "804c5bc838eba63c62af9635433a1152c5861fda4ab48344228523b6ca9e44ee",
-      "nexttransformer/methods/memres_g16_momentum/fused_backward.py": "b2507dd575635dc37d87a06774dd710dc12d3db2c522d0b3a69f1a88f49d3562",
-      "nexttransformer/methods/memres_g16_momentum/kernels.py": "a93649a78f2ae647dfeefdd78ae3faa9911e3f931288d8cdcc2ca116ffbac134"
+      "nexttransformer/methods/memres_g16_momentum/__init__.py": "fff8bb90765c66d03dbff11d0de2a7fc7126417ab4ae64ae81dd5a3727426fd8",
+      "nexttransformer/methods/memres_g16_momentum/fused_backward.py": "bab5770997519cf4a56e543a714a55e02a1f0755ac3eb116dac72b93fd84cf4f",
+      "nexttransformer/methods/memres_g16_momentum/kernels.py": "8ff11c8664c0939aabfcbd8ddd0883fcdd9da9babdcbfceb783aa4baa465c571"
     },
-    "sha256": "19f3a45c16d40fe68b7f1f64242f1b6dedfea6ee365a33c008331e0d95502b51"
+    "sha256": "343608a23a655afab1ba36d5ade37114d8b9192300245adec0ab179c5aa08807"
   },
   "flops_per_token": 1697163264.0,
   "matmul_per_token": 1470627840.0,

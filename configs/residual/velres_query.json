@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "86f51a495d3b38933e6aaf49898a26d03196a17ee4c7a58be5bc48be74a4e77a",
+    "method_source_hash": "e5ccdc0ef99ac04b802b4524fde4065db12d082686d1e3ad4a21369107205047",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4687670162.690574,
     "relative_error": 0.00326852211198414,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/velres-adaptive-retention-20261227/velres_query.json"
+    "cost_record": "../../evidence/costs/velres-unsplit-20261227/velres_query.json"
   }
 }

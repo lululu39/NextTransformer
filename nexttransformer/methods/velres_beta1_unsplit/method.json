@@ -1,0 +1,12 @@
+{
+  "name": "velres_beta1_unsplit",
+  "family": "residual",
+  "title": "VelRes (unsplit, fixed beta = 1)",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

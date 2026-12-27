@@ -135,7 +135,7 @@ def _blend_grad(x, y, ih, iv, h2, v2, alpha, grad, D: tl.constexpr, TAU_SQ: tl.c
 def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr,
           BLOCK: tl.constexpr, EPS: tl.constexpr, BWD: tl.constexpr, READOUT: tl.constexpr, RELATIVE: tl.constexpr,
           SOFTMAX: tl.constexpr, TAU_SQ: tl.constexpr, BOUNDED: tl.constexpr, QUERY: tl.constexpr = False,
-          SIGNED: tl.constexpr = False, DEFER_NORM: tl.constexpr = False):
+          SIGNED: tl.constexpr = False, DEFER_NORM: tl.constexpr = False, WRITE: tl.constexpr = 3):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     idx = row.to(tl.int64) * D + lane
@@ -151,9 +151,9 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
                 z = 2. * libdevice.tanh(.5 * z)
             elif k == 0 and SOFTMAX:
                 z = tl.sigmoid(z)
-            elif k == 1 or k == 2:
+            elif k == 1 or (k == 2 and WRITE == 3):
                 z = 2. * tl.sigmoid(z) if BOUNDED else _positive(z)
-            elif k == 3 and not READOUT:
+            elif k == WRITE and not READOUT:
                 z = tl.sigmoid(z)
             tl.store(C + c + k, z)
             if k == 0:
@@ -206,7 +206,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
         dg = tl.full((BLOCK,), 0., tl.float32)
         for k in tl.static_range(K):
             g = tl.load(DC + c + k)
-            if k == 1 or k == 2:
+            if k == 1 or (k == 2 and WRITE == 3):
                 g *= _step_grad(tl.load(C + c + k), BOUNDED)
             elif k == 0:
                 g += dmu
@@ -214,7 +214,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
                     g *= 1. - .25 * mu * mu
                 elif SOFTMAX:
                     g *= mu * (1. - mu)
-            elif k == 3 and not READOUT:
+            elif k == WRITE and not READOUT:
                 gate = tl.load(C + c + k)
                 g *= gate * (1. - gate)
             tl.store(dz + k, g)
@@ -225,7 +225,7 @@ def _read(H, M, W, B, Q, C, DQ, DC, DH, DM, DZ, D: tl.constexpr, K: tl.constexpr
 
 class Read(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
+    def forward(ctx, h, m, weight, bias, readout=False, relative_mu=False, softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False, write_start=3):
         ctx.readout = readout
         ctx.relative_mu = relative_mu
         ctx.softmax_read = softmax_read
@@ -235,13 +235,14 @@ class Read(torch.autograd.Function):
         ctx.bounded_steps = bounded_steps
         ctx.signed_read = signed_read
         ctx.defer_norm = defer_norm
+        ctx.write_start = write_start
         h = h.contiguous()
         m = m.contiguous()
         k, d = weight.shape
         q = torch.empty_like(h)
         c = weight.new_empty((*h.shape[:-1], k))
         _read[(h.numel() // d,)](h, m, weight, bias, q, c, None, None, None, None, None,
-                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, ctx.defer_norm, num_warps=1)
+                                  d, k, triton.next_power_of_2(d), GATE_EPS, False, readout, relative_mu, softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, ctx.defer_norm, ctx.write_start, num_warps=1)
         ctx.save_for_backward(h, m, weight, c)
         return q, c
 
@@ -253,7 +254,7 @@ class Read(torch.autograd.Function):
         dh, dm = torch.empty_like(h), torch.empty_like(m)
         dz = weight.new_empty((rows, k + 1))
         _read[(rows,)](h, m, weight, None, None, controls, dq.contiguous(), dc.contiguous(), dh, dm, dz,
-                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, ctx.defer_norm, num_warps=1)
+                       d, k, triton.next_power_of_2(d), GATE_EPS, True, ctx.readout, ctx.relative_mu, ctx.softmax_read, ctx.tau_sq, ctx.bounded_steps, False, ctx.signed_read, ctx.defer_norm, ctx.write_start, num_warps=1)
 
         # The two-limb tensor-core reduction handles up to 16 controls.
         splits = triton.cdiv(rows, 256)
@@ -266,8 +267,8 @@ class Read(torch.autograd.Function):
             parts.append(pw.sum(0))
             biases.append(pb.sum(0))
         if len(parts) == 1:
-            return dh, dm, parts[0], biases[0], None, None, None, None, None, None, None, None
-        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None, None, None, None
+            return dh, dm, parts[0], biases[0], None, None, None, None, None, None, None, None, None
+        return dh, dm, torch.cat(parts), torch.cat(biases), None, None, None, None, None, None, None, None, None
 
 
 @triton.jit
@@ -278,7 +279,7 @@ def _pair(a, b, c, d):
 @triton.jit
 def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
            K: tl.constexpr, BLOCK: tl.constexpr, ETA_FIRST: tl.constexpr, BWD: tl.constexpr,
-           FIXED_BETA: tl.constexpr, BETA_SCALE: tl.constexpr):
+           FIXED_BETA: tl.constexpr, BETA_SCALE: tl.constexpr, WRITE: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
@@ -288,54 +289,57 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
     m = tl.load(M + idx, mask, 0.).to(tl.float32)
     f = tl.load(F + idx, mask, 0.).to(tl.float32)
     perp = tl.load(C + c + 1)
-    diff = tl.load(C + c + 2) - perp
-    mm, fm = tl.reduce((m * m, f * m), 0, _pair)
-    m2 = mm / D
-    den = tl.maximum(m2, 1.e-12)
-    along = (fm / D) / den
-    step = perp * f + (diff * along) * m
+    if WRITE == 2:
+        step = perp * f
+    else:
+        diff = tl.load(C + c + 2) - perp
+        mm, fm = tl.reduce((m * m, f * m), 0, _pair)
+        m2 = mm / D
+        den = tl.maximum(m2, 1.e-12)
+        along = (fm / D) / den
+        step = perp * f + (diff * along) * m
     x = h + step
     if BWD:
         dh = tl.load(GH + idx, mask, 0.).to(tl.float32)
         ds = dh
         dm = tl.full((BLOCK,), 0., tl.float32)
     if FIXED_BETA is not None:
-        # Four controls: mu, perpendicular gain, parallel gain and activated eta.
-        eta = tl.load(C + c + 3)
+        # The first write control is the activated eta for fixed retention.
+        eta = tl.load(C + c + WRITE)
         if BWD:
             gm = tl.load(GM + idx, mask, 0.).to(tl.float32)
             if FIXED_BETA == 1:
                 dm = gm
             ds = dh + eta * gm
-            tl.store(DC + c + 3, tl.sum(step * gm, 0))
+            tl.store(DC + c + WRITE, tl.sum(step * gm, 0))
         else:
             velocity = eta * step
             if FIXED_BETA == 1:
                 velocity += m
             tl.store(MN + idx, velocity, mask)
-    elif K == 4:
+    elif K == WRITE + 1:
         # Terminal readout uses the incoming velocity and the same BF16 position as A.
-        gamma = tl.load(C + c + 3)
+        gamma = tl.load(C + c + WRITE)
         if BWD:
             dm = gamma * dh
-            tl.store(DC + c + 3, tl.sum(dh * m, 0))
+            tl.store(DC + c + WRITE, tl.sum(dh * m, 0))
         else:
             x = x.to(tl.bfloat16).to(tl.float32) + gamma * m
     if not BWD:
         tl.store(HN + idx, x, mask)
 
-    if K > 4:
-        groups: tl.constexpr = 16 if K == 21 else K - 4
-        # Slot 3 is activated in Read. Keep both trained gate layouts.
+    if K > WRITE + 1:
+        groups: tl.constexpr = 16 if K == 21 else K - WRITE - 1
+        # The first write control is activated in Read. Keep both trained gate layouts.
         group = lane // (D // groups)
         if ETA_FIRST:
-            eta = tl.load(C + c + 3)
-            beta = tl.sigmoid(tl.load(C + c + 4 + group, mask, 0.))
+            eta = tl.load(C + c + WRITE)
+            beta = tl.sigmoid(tl.load(C + c + WRITE + 1 + group, mask, 0.))
         else:
-            slot = tl.where(group == 0, 3, 4 + group)
+            slot = tl.where(group == 0, WRITE, WRITE + 1 + group)
             z = tl.load(C + c + slot, mask, 0.)
             beta = tl.where(group == 0, z, tl.sigmoid(z))
-            eta = tl.sigmoid(tl.load(C + c + 4))
+            eta = tl.sigmoid(tl.load(C + c + WRITE + 1))
         # Scale after decoding all groups. The separate eta read stays unscaled.
         if BETA_SCALE != 1.:
             beta *= BETA_SCALE
@@ -374,24 +378,28 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
                 bm *= BETA_SCALE
             g = tl.arange(0, groups)
             if ETA_FIRST:
-                b = tl.sigmoid(tl.load(C + c + 4 + g))
-                tl.store(DC + c + 4 + g, bm * b * (1. - b))
-                tl.store(DC + c + 3, deta)
+                b = tl.sigmoid(tl.load(C + c + WRITE + 1 + g))
+                tl.store(DC + c + WRITE + 1 + g, bm * b * (1. - b))
+                tl.store(DC + c + WRITE, deta)
             else:
-                slots = tl.where(g == 0, 3, 4 + g)
+                slots = tl.where(g == 0, WRITE, WRITE + 1 + g)
                 b = tl.sigmoid(tl.load(C + c + slots))
                 tl.store(DC + c + slots, tl.where(g == 0, bm, bm * b * (1. - b)))
-                tl.store(DC + c + 4, deta * eta * (1. - eta))
+                tl.store(DC + c + WRITE + 1, deta * eta * (1. - eta))
 
     if BWD:
-        sm, sf = tl.reduce((ds * m, ds * f), 0, _pair)
-        coeff = diff * (sm / D) / den
-        df = perp * ds + coeff * m
-        dm = dm + (diff * along) * ds + coeff * (
-            f - tl.where(m2 >= 1.e-12, 2. * along * m, 0.))
         tl.store(DC + c, 0.)
-        tl.store(DC + c + 1, sf - along * sm)
-        tl.store(DC + c + 2, along * sm)
+        if WRITE == 2:
+            df = perp * ds
+            tl.store(DC + c + 1, tl.sum(ds * f, 0))
+        else:
+            sm, sf = tl.reduce((ds * m, ds * f), 0, _pair)
+            coeff = diff * (sm / D) / den
+            df = perp * ds + coeff * m
+            dm = dm + (diff * along) * ds + coeff * (
+                f - tl.where(m2 >= 1.e-12, 2. * along * m, 0.))
+            tl.store(DC + c + 1, sf - along * sm)
+            tl.store(DC + c + 2, along * sm)
         tl.store(DH + idx, dh, mask)
         tl.store(DM + idx, dm, mask)
         tl.store(DF + idx, df, mask)
@@ -402,23 +410,25 @@ _WRITE_WARPS = {256: 1, 384: 1, 1024: 2, 1536: 2}
 
 class Write(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, force, controls, eta_first, fixed_beta=None, beta_scale=1.):
+    def forward(ctx, h, m, force, controls, eta_first, fixed_beta=None, beta_scale=1., write_start=3):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d, k = h.size(-1), controls.size(-1)
-        groups = 16 if k == 21 else k - 4
-        if k not in (3, 4, 5, 8, 20, 21) or (k > 4 and d % groups) or (k == 21 and eta_first):
+        groups = 16 if k == 21 else k - write_start - 1
+        sizes = (2, 3, 19) if write_start == 2 else (3, 4, 5, 8, 20, 21)
+        if k not in sizes or (groups > 0 and d % groups) or (k == 21 and eta_first):
             raise ValueError("Invalid Momentum control count or group width")
         ctx.grid = (h.numel() // d,)
-        if fixed_beta is not None and (k != 4 or fixed_beta not in (0, 1)):
-            raise ValueError("Fixed retention requires four controls and beta in {0, 1}")
+        if fixed_beta is not None and (k != write_start + 1 or fixed_beta not in (0, 1)):
+            raise ValueError("Fixed retention requires one write control and beta in {0, 1}")
         ctx.fixed_beta = fixed_beta
         ctx.beta_scale = beta_scale
+        ctx.write_start = write_start
         ctx.sizes = d, k, triton.next_power_of_2(d), eta_first
         ctx.warps = _WRITE_WARPS.get(d, 4)
         hn = torch.empty_like(h)
-        mn = torch.empty_like(m) if k > 4 or fixed_beta is not None else None
+        mn = torch.empty_like(m) if groups > 0 or fixed_beta is not None else None
         _write[ctx.grid](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                         *ctx.sizes, False, ctx.fixed_beta, ctx.beta_scale, num_warps=ctx.warps)
+                         *ctx.sizes, False, ctx.fixed_beta, ctx.beta_scale, ctx.write_start, num_warps=ctx.warps)
         ctx.save_for_backward(h, m, force, controls)
         return hn, mn
 
@@ -428,5 +438,5 @@ class Write(torch.autograd.Function):
         dh, dm, df, dc = map(torch.empty_like, ctx.saved_tensors)
         _write[ctx.grid](h, m, force, controls, None, None, gh.contiguous(),
                          gm.contiguous() if gm is not None else None, dh, dm, df, dc,
-                         *ctx.sizes, True, ctx.fixed_beta, ctx.beta_scale, num_warps=ctx.warps)
-        return dh, dm, df, dc, None, None, None
+                         *ctx.sizes, True, ctx.fixed_beta, ctx.beta_scale, ctx.write_start, num_warps=ctx.warps)
+        return dh, dm, df, dc, None, None, None, None
