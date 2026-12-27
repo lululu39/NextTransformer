@@ -1,0 +1,28 @@
+# Two-stream SimpleHC on the Dense 8K protocol
+
+The [two-stream preset](../../configs/residual/simplehc_2stream.json)
+uses the existing SimpleHC implementation. Only the stream count changes
+from the [official four-stream preset](../../configs/residual/simplehc.json).
+Keep K = 4 sublayers per gate input, projection initialization std 0.006,
+gate scale 0.01, zero biases, replicated embeddings and a summed readout.
+Use the same local BF16 and FA3 execution as the VelRes controls. Keep the
+reference residual operator for formal admission. The [cost record](../../evidence/costs/simplehc-2/simplehc.json)
+counts 1,356,376,092 parameters and +0.1753% FLOPs versus the shared anchor.
+
+Use the 23-layer, 1,536-wide backbone, 6,144-wide FFN and 12 value tables.
+Start from seed 42 at the beginning of ClimbMix. Use eight H100s, eight
+2,048-token sequences per rank and eight accumulation rounds. Keep the
+46,875-step optimizer schedule. Run the three-update smoke check separately,
+then train from scratch through step 8,000 with periodic BPB every 250 steps,
+the 2K snapshot and the resumable 8K checkpoint after full CORE-22.
+Preflight checked matching shared weights, all 22 tasks with capped examples,
+and sharded forward and backward on eight ranks at the full context length.
+
+Compare with the same 8K milestones of signed VelRes and the published
+four-stream run. Its published run used SDPA on 16 ranks and a different
+prepared-resource manifest, so the two stream counts also differ in execution.
+
+The previous fixed-β = 1 single-gain trial was stopped and its curve and
+checkpoints discarded by request. After SimpleHC, start that same single-gain
+configuration in a fresh run for 8K. The dynamic single-gain and nonnegative
+read proposals are withdrawn. The fixed-β = 0 control and MoE VelRes follow.
