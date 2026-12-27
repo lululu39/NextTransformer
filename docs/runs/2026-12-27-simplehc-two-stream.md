@@ -26,3 +26,21 @@ The previous fixed-β = 1 single-gain trial was stopped and its curve and
 checkpoints discarded by request. After SimpleHC, start that same single-gain
 configuration in a fresh run for 8K. The dynamic single-gain and nonnegative
 read proposals are withdrawn. The fixed-β = 0 control and MoE VelRes follow.
+
+## Fast restart
+
+The [reference run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/b0f21837)
+stopped by request at logged update 1,260. Its last complete checkpoint was
+at 1,000. The [fresh run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a3f125f8)
+starts at step zero with `--research --speedups simplehc_fast --resume never`
+on the original training revision `18123e46acc08b7c70628d0811f9f194d59d7d9a`.
+The model, seed, data, optimizer, batch, schedule, 8K stop and evaluations
+are unchanged. The fused training operator changes BF16 rounding and is
+research-only. Evaluation uses the upstream reference path.
+
+The eight-rank nonzero-branch check measured minimum hidden cosine 0.9999798
+and gate-gradient cosine 0.9999316 against the reference. The largest absolute
+CE difference was 0.00001336. Capped CORE-22 and sharded backward passed.
+The three-update full-batch smoke test recorded 25 fast calls per rank
+(one DDP warmup and 24 microbatches). The launcher also checks the difference
+in the upstream dispatch counter across every optimizer update.
