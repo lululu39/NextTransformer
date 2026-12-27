@@ -277,7 +277,8 @@ def _pair(a, b, c, d):
 
 @triton.jit
 def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
-           K: tl.constexpr, BLOCK: tl.constexpr, ETA_FIRST: tl.constexpr, BWD: tl.constexpr, FIXED_BETA: tl.constexpr):
+           K: tl.constexpr, BLOCK: tl.constexpr, ETA_FIRST: tl.constexpr, BWD: tl.constexpr,
+           FIXED_BETA: tl.constexpr, BETA_SCALE: tl.constexpr):
     row = tl.program_id(0)
     lane = tl.arange(0, BLOCK)
     mask = lane < D
@@ -335,6 +336,9 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
             z = tl.load(C + c + slot, mask, 0.)
             beta = tl.where(group == 0, z, tl.sigmoid(z))
             eta = tl.sigmoid(tl.load(C + c + 4))
+        # Scale after decoding all groups. The separate eta read stays unscaled.
+        if BETA_SCALE != 1.:
+            beta *= BETA_SCALE
         if BWD:
             gm = tl.load(GM + idx, mask, 0.).to(tl.float32)
         if not BWD or K == 21:
@@ -365,6 +369,9 @@ def _write(H, M, F, C, HN, MN, GH, GM, DH, DM, DF, DC, D: tl.constexpr,
             vals = tl.gather(gm * m, pos, axis=0)
             padded = tl.where(part < D // groups, vals, 0.)
             bm = tl.sum(tl.reshape(padded, (groups, BLOCK // groups)), 1)
+            # Group zero has its sigmoid derivative applied in the read backward.
+            if BETA_SCALE != 1.:
+                bm *= BETA_SCALE
             g = tl.arange(0, groups)
             if ETA_FIRST:
                 b = tl.sigmoid(tl.load(C + c + 4 + g))
@@ -395,7 +402,7 @@ _WRITE_WARPS = {256: 1, 384: 1, 1024: 2, 1536: 2}
 
 class Write(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, force, controls, eta_first, fixed_beta=None):
+    def forward(ctx, h, m, force, controls, eta_first, fixed_beta=None, beta_scale=1.):
         h, m, force, controls = (x.contiguous() for x in (h, m, force, controls))
         d, k = h.size(-1), controls.size(-1)
         groups = 16 if k == 21 else k - 4
@@ -405,12 +412,13 @@ class Write(torch.autograd.Function):
         if fixed_beta is not None and (k != 4 or fixed_beta not in (0, 1)):
             raise ValueError("Fixed retention requires four controls and beta in {0, 1}")
         ctx.fixed_beta = fixed_beta
+        ctx.beta_scale = beta_scale
         ctx.sizes = d, k, triton.next_power_of_2(d), eta_first
         ctx.warps = _WRITE_WARPS.get(d, 4)
         hn = torch.empty_like(h)
         mn = torch.empty_like(m) if k > 4 or fixed_beta is not None else None
         _write[ctx.grid](h, m, force, controls, hn, mn, None, None, None, None, None, None,
-                         *ctx.sizes, False, ctx.fixed_beta, num_warps=ctx.warps)
+                         *ctx.sizes, False, ctx.fixed_beta, ctx.beta_scale, num_warps=ctx.warps)
         ctx.save_for_backward(h, m, force, controls)
         return hn, mn
 
@@ -420,5 +428,5 @@ class Write(torch.autograd.Function):
         dh, dm, df, dc = map(torch.empty_like, ctx.saved_tensors)
         _write[ctx.grid](h, m, force, controls, None, None, gh.contiguous(),
                          gm.contiguous() if gm is not None else None, dh, dm, df, dc,
-                         *ctx.sizes, True, ctx.fixed_beta, num_warps=ctx.warps)
-        return dh, dm, df, dc, None, None
+                         *ctx.sizes, True, ctx.fixed_beta, ctx.beta_scale, num_warps=ctx.warps)
+        return dh, dm, df, dc, None, None, None

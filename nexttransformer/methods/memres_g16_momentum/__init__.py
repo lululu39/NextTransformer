@@ -68,7 +68,7 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
     return q.to(h.dtype), controls
 
 
-def reference_write(h, memory, force, controls, eta_first, fixed_beta=None):
+def reference_write(h, memory, force, controls, eta_first, fixed_beta=None, beta_scale=1.):
     """Add the same FP32 step to the position and, scaled by eta, to retained memory."""
     f, m = force.to(controls.dtype), memory.to(controls.dtype)
     perp, par = controls[..., 1:3].split(1, -1)
@@ -95,6 +95,8 @@ def reference_write(h, memory, force, controls, eta_first, fixed_beta=None):
     else:
         beta = torch.cat((controls[..., 3:4], controls[..., 5:].sigmoid()), -1)
         eta = controls[..., 4:5].sigmoid()
+    if beta_scale != 1.:
+        beta = beta * beta_scale
     prior = m * beta.repeat_interleave(h.size(-1) // beta.size(-1), -1)
     candidate = prior + eta * step
     if projected:
@@ -107,12 +109,14 @@ def reference_write(h, memory, force, controls, eta_first, fixed_beta=None):
 class MomentumSite(nn.Module):
     """One sublayer. Velocity writes use dynamic gates, static gates or a fixed retention endpoint."""
 
-    def __init__(self, width, rates=(), static_beta=False, *, fixed_beta=None, project=False, readout=False, relative_mu=False,
+    def __init__(self, width, rates=(), static_beta=False, *, fixed_beta=None, beta_scale=1., project=False,
+                 readout=False, relative_mu=False,
                  softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
         super().__init__()
         if fixed_beta is not None and (fixed_beta not in (0, 1) or rates or static_beta or readout):
             raise ValueError("Fixed retention must be 0 or 1 and replaces the beta gates")
         self.fixed_beta = fixed_beta
+        self.beta_scale = beta_scale
         self.writes_velocity = bool(rates) or fixed_beta is not None
         self.rates = rates
         self.static_beta = static_beta and bool(rates)
@@ -166,7 +170,8 @@ class MomentumSite(nn.Module):
         if self.readout:
             self.gamma_bias.zero_()
         if self.writes_velocity:
-            logits = [math.log(p / (1. - p)) for p in self.rates]
+            # Rates are desired initial retentions, including 1 at the midpoint of (0, 2).
+            logits = [math.log(p / (self.beta_scale - p)) for p in self.rates]
             logits.insert(0 if self.eta_first else 1, 0.)
             if self.project:
                 logits.append(0.)  # sigmoid(0) = 0.5
@@ -250,7 +255,7 @@ class MomentumSite(nn.Module):
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Write
             write = Write.apply
-        position, velocity = write(h, memory, force, controls, self.eta_first, self.fixed_beta)
+        position, velocity = write(h, memory, force, controls, self.eta_first, self.fixed_beta, self.beta_scale)
         if self.post_write_read:
             return self.terminal_read(position, memory), None
         return position, velocity
@@ -264,6 +269,7 @@ class GroupMomentum(ReferenceLM):
     rates = FOUR_BAND
     static_beta = False
     fixed_beta = None
+    beta_scale = 1.
     project_velocity = False
     velocity_readout = False
     relative_mu = False
@@ -285,6 +291,7 @@ class GroupMomentum(ReferenceLM):
         self.residual_maps = nn.ModuleList(
             MomentumSite(config.width, rates if i < count - 1 else (), self.static_beta,
                          fixed_beta=self.fixed_beta if i < count - 1 else None,
+                         beta_scale=self.beta_scale if i < count - 1 else 1.,
                          project=self.project_velocity and i < count - 1,
                          readout=self.velocity_readout and i == count - 1,
                          relative_mu=self.relative_mu, softmax_read=self.softmax_read,
