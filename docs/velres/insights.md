@@ -1,5 +1,14 @@
 # VelRes 研究笔记
 
+## 2026-12-27 · [β = 1 · 8K](../runs/2026-12-27-velres-fixed-beta.md)
+
+| Dense · seed 42 | BPB ↓ | CORE-22 × 100 ↑ |
+|---|---:|---:|
+| [Signed VelRes](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/bc249029) | 0.773270 | 22.6048 |
+| [VelRes · β = 1](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a284ef37) | 0.774415 | 22.4771 |
+
+[BPB · 0–8K](2026-12-27/beta1-bpb.csv) · [CORE-22 · 8K](2026-12-27/beta1-core-8k.csv)
+
 ## 2026-12-27 · 一个通道改变了我们对速度冗余的判断
 
 Dense 1.4B，23 层，宽度 1,536，seed 42。[默认 VelRes](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/bc249029) 的 12 个快照覆盖 5K 到 46,875 步。另按原训练版本复测[旧版 VelRes](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a1023078) 的 5 个快照。

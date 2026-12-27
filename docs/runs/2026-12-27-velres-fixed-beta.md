@@ -1,11 +1,37 @@
 # VelRes fixed retention at 8,000 updates
 
-Run [β = 1](../../configs/residual/velres_signed_beta1.json) and then
-[β = 0](../../configs/residual/velres_signed_beta0.json) after Loop mHC and
-before the queued MoE experiment. Compare against the first 8,000 updates
-of [signed VelRes](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/bc249029)
-with periodic validation BPB 0.8048253233 at step 2,000 and 0.7732696524 at
-step 8,000. Its step-8,000 CORE-22 score is 22.6048 on the 100-point scale.
+## Matched 8K comparison
+
+[Signed VelRes](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/bc249029)
+had lower validation BPB than [fixed β = 1](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a284ef37)
+at all 30 checks from step 750 through 8,000. The mean gap over those checks
+was 0.001665 BPB. At 8K, signed VelRes reduced BPB by 0.148% relative to β = 1.
+
+| Step | Signed BPB ↓ | Fixed β = 1 BPB ↓ | Fixed minus signed |
+|---:|---:|---:|---:|
+| 2,000 | 0.804825 | 0.806333 | +0.001507 |
+| 4,000 | 0.785594 | 0.787749 | +0.002155 |
+| 6,000 | 0.778126 | 0.779676 | +0.001550 |
+| 8,000 | 0.773270 | 0.774415 | +0.001146 |
+
+Full CORE-22 at 8K was **22.6048 for signed VelRes and 22.4771 for β = 1**.
+Each won 10 tasks and two tied. The average difference was 0.128 points on
+the 100-point scale. This single seed supports a small, consistent BPB
+advantage for the learned G16 retention scheme. The comparison changes
+the whole retention mechanism, including its gate parameters. It does
+not isolate grouping, initialization or token dependence individually.
+
+The [33 paired BPB points](../velres/2026-12-27/beta1-bpb.csv) use the same
+41,943,040-token validation budget. Deltas use unrounded values. The
+[22 task scores](../velres/2026-12-27/beta1-core-8k.csv) include raw and
+centered scores and their centered differences in points. The BPB histories
+and 8K CORE aggregates match W&B exactly, including the segment boundary.
+
+## Controls
+
+See the [β = 1 preset](../../configs/residual/velres_signed_beta1.json) and
+[β = 0 preset](../../configs/residual/velres_signed_beta0.json). Only the
+completed β = 1 control is included above.
 
 Both controls start from scratch. The first 45 sublayers retain the signed
 read, directional gains and per-token write rate η. They omit the 16 β
@@ -31,9 +57,9 @@ checkpoint and run full CORE-22 at 8,000 before saving the resumable
 endpoint (8,388,608,000 input tokens). These prefixes are for research comparisons.
 
 The budget was extended while [β = 1](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a284ef37)
-was active. It will complete its initial 2,000-step segment and resume on the
+was active. It completed its initial 2,000-step segment and resumed on the
 same W&B run, restoring model, optimizer, RNGs and all eight data streams.
-The original run name retains its 2K suffix. The β = 0 run starts fresh for
+The original run name retains its 2K label. The complete 8K checkpoint was verified. The β = 0 run starts fresh for
 8,000 steps. Both controls use code revision `86b0de794701c8369bfa657b77653062a3d13062`.
 The queued 64,973-step MoE plan follows both controls.
 
