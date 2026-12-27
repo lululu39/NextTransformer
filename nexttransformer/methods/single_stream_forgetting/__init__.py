@@ -18,10 +18,10 @@ def reference_update(h, q, branch, weight, bias):
 
 
 class ForgetGate(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, outputs=1):
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(1, width))
-        self.bias = nn.Parameter(torch.empty(1))
+        self.weight = nn.Parameter(torch.empty(outputs, width))
+        self.bias = nn.Parameter(torch.empty(outputs))
         self.reset_parameters()
 
     @torch.no_grad()
@@ -43,12 +43,16 @@ def _shell_initializes_embeddings():
 
 
 class SingleStreamForgetting(ReferenceLM):
+    @staticmethod
+    def make_gate(width, block):
+        return ForgetGate(width)
+
     def __init__(self, config):
         super().__init__(config)
         for module in self.modules():
             if isinstance(module, nn.Embedding):
                 module.reset_parameters = _shell_initializes_embeddings
-        self.residual_maps = nn.ModuleList(ForgetGate(config.width) for _ in range(2 * config.n_layer))
+        self.residual_maps = nn.ModuleList(self.make_gate(config.width, i // 2) for i in range(2 * config.n_layer))
 
     def _ordinary_hidden(self, idx):
         h = self._embed_reference(idx)

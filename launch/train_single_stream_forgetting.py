@@ -38,18 +38,24 @@ def install(trainer):
     pending = {}
 
     def measured(model, *args, **kwargs):
-        if model.config.method != "single_stream_forgetting" or kwargs.get("split", "val") != "val":
+        if model.config.method not in ("single_stream_forgetting", "alternating_g16") or kwargs.get("split", "val") != "val":
             return evaluate(model, *args, **kwargs)
         world, tokens = kwargs["world"], kwargs["tokens"]
         sites = model.residual_maps
-        values = torch.empty(len(sites), tokens // world, device=kwargs["device"], dtype=torch.float32)
-        offsets = [0] * len(sites)
+        grouped = model.config.method == "alternating_g16"
+        if grouped:
+            from launch.alternating_g16_stats import GateHistograms
+            hist = GateHistograms(len(sites), kwargs["device"], BINS)
+            capture = hist.capture
+        else:
+            values = torch.empty(len(sites), tokens // world, device=kwargs["device"], dtype=torch.float32)
+            offsets = [0] * len(sites)
 
-        def capture(i, module, inputs, outputs):
-            beta = outputs[1].flatten()
-            start = offsets[i]
-            offsets[i] += beta.numel()
-            values[i, start:offsets[i]].copy_(beta)
+            def capture(i, module, inputs, outputs):
+                beta = outputs[1].flatten()
+                start = offsets[i]
+                offsets[i] += beta.numel()
+                values[i, start:offsets[i]].copy_(beta)
 
         hooks = [site.register_forward_hook(partial(capture, i)) for i, site in enumerate(sites)]
         try:
@@ -57,9 +63,12 @@ def install(trainer):
         finally:
             for hook in hooks:
                 hook.remove()
-        if any(count * world != tokens for count in offsets):
-            raise ValueError("Expected one gate per sublayer per validation token")
-        pending.update(summarize(values, world))
+        if grouped:
+            pending.update(hist.finish(tokens, world))
+        else:
+            if any(count * world != tokens for count in offsets):
+                raise ValueError("Expected one gate per sublayer per validation token")
+            pending.update(summarize(values, world))
         return result
 
     class RetentionTracker(trainer.ReferenceTracker):
