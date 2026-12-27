@@ -1,0 +1,97 @@
+"""Collect per-sublayer retention during the scheduled BPB passes only."""
+from functools import partial
+
+import torch
+import torch.distributed as dist
+
+from nexttransformer.runtime.files import atomic_json
+
+BINS = 1000
+
+
+def summarize(values, world):
+    """Reduce per-rank histograms and moments without all-gathering token activations."""
+    n = values.size(1) * world
+    counts = torch.stack([torch.histc(x, BINS, 0., 1.) for x in values]).long()
+    moments = torch.stack((values.sum(1, dtype=torch.float64),
+                           torch.linalg.vector_norm(values, dim=1, dtype=torch.float64).square()))
+    lo, hi = torch.aminmax(values, dim=1)
+    if world > 1:
+        dist.all_reduce(counts)
+        dist.all_reduce(moments)
+        dist.all_reduce(lo, op=dist.ReduceOp.MIN)
+        dist.all_reduce(hi, op=dist.ReduceOp.MAX)
+        if dist.get_rank() != 0:
+            return {}
+    if not (counts.sum(1) == n).all():
+        raise ValueError("Missing, nonfinite or out-of-range retention gates")
+    mean, second = moments / n
+    std = (second - mean.square()).clamp_min(0.).sqrt()
+    stats = torch.stack((mean, std, lo, hi), dim=1).tolist()
+    return {f"{('attn', 'ffn')[i % 2]}_{i // 2 + 1:02d}":
+            dict(mean=m, std=s, minimum=a, maximum=b, counts=c)
+            for i, ((m, s, a, b), c) in enumerate(zip(stats, counts.tolist(), strict=True))}
+
+
+def install(trainer):
+    evaluate = trainer.evaluate_bpb
+    pending = {}
+
+    def measured(model, *args, **kwargs):
+        if model.config.method != "single_stream_forgetting" or kwargs.get("split", "val") != "val":
+            return evaluate(model, *args, **kwargs)
+        world, tokens = kwargs["world"], kwargs["tokens"]
+        sites = model.residual_maps
+        values = torch.empty(len(sites), tokens // world, device=kwargs["device"], dtype=torch.float32)
+        offsets = [0] * len(sites)
+
+        def capture(i, module, inputs, outputs):
+            beta = outputs[1].flatten()
+            start = offsets[i]
+            offsets[i] += beta.numel()
+            values[i, start:offsets[i]].copy_(beta)
+
+        hooks = [site.register_forward_hook(partial(capture, i)) for i, site in enumerate(sites)]
+        try:
+            result = evaluate(model, *args, **kwargs)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        if any(count * world != tokens for count in offsets):
+            raise ValueError("Expected one gate per sublayer per validation token")
+        pending.update(summarize(values, world))
+        return result
+
+    class RetentionTracker(trainer.ReferenceTracker):
+        def log(self, event):
+            if pending and event["event"] == "validation":
+                step = event["step"]
+                path = self.path.parent / "beta" / f"step_{step:08d}.json"
+                atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
+                                       interval=[0., 1.], sites=pending))
+                if self.run is not None:
+                    import numpy as np
+                    import wandb
+                    # W&B supports at most 512 bins. Keep 1,000 bins locally.
+                    edges = np.linspace(0., 1., BINS // 2 + 1)
+                    data = {}
+                    for name, record in pending.items():
+                        bins = np.asarray(record["counts"]).reshape(-1, 2).sum(1)
+                        data[f"beta/{name}"] = wandb.Histogram(np_histogram=(bins, edges))
+                        data[f"beta_mean/{name}"] = record["mean"]
+                    self.run.log(data, commit=False)
+                pending.clear()
+            super().log(event)
+
+    trainer.evaluate_bpb = measured
+    trainer.ReferenceTracker = RetentionTracker
+
+
+if __name__ == "__main__":
+    from nexttransformer.runtime.site import bootstrap_runtime
+
+    bootstrap_runtime()
+    import nexttransformer.train as trainer
+
+    install(trainer)
+    trainer.main()
