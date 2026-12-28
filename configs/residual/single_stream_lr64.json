@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "712748845354b502561cec0736ba677a4b792028453ebd5c073a368e4a09febf",
+    "method_source_hash": "96828ae26c50b135da5dcddc105180b4b54843fb58de1d8b9d3ccd3770874d1a",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4675639756.335837,
     "relative_error": 0.0006937402725990527,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/single-stream-lr64-20261228/single_stream_lr64.json"
+    "cost_record": "../../evidence/costs/single-stream-low-rank-20261228/single_stream_lr64.json"
   }
 }

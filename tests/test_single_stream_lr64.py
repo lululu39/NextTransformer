@@ -1,4 +1,4 @@
-"""Independent channel-wise reference for the packed rank-64 projection."""
+"""Independent channel-wise reference for the packed low-rank projections."""
 import math
 
 import pytest
@@ -6,18 +6,21 @@ import torch
 from torch.nn import functional as F
 
 from nexttransformer.methods.single_stream_lr64 import ChannelGate
+from nexttransformer.methods.single_stream_lr16 import Rank16Gate
 
 
 def oracle(h, q, u, down, up, bias):
-    b = F.linear(F.linear(q, down[:64]), up[0], bias[0]).sigmoid()
-    a = 2 * F.linear(F.linear(q, down[64:]), up[1], bias[1]).sigmoid()
+    db, da = down.chunk(2, 0)
+    b = F.linear(F.linear(q, db), up[0], bias[0]).sigmoid()
+    a = 2 * F.linear(F.linear(q, da), up[1], bias[1]).sigmoid()
     return b * h + a * u
 
 
-def test_initialization_and_paths():
-    gate = ChannelGate(1536, 0)
-    assert gate.down.shape == (128, 1536) and gate.up.shape == (2, 1536, 64)
-    assert not torch.equal(gate.down[:64], gate.down[64:])
+@pytest.mark.parametrize("kind, rank", [(ChannelGate, 64), (Rank16Gate, 16)])
+def test_initialization_and_paths(kind, rank):
+    gate = kind(1536, 0)
+    assert gate.down.shape == (2 * rank, 1536) and gate.up.shape == (2, 1536, rank)
+    assert not torch.equal(*gate.down.chunk(2, 0))
     assert not gate.up.count_nonzero() and not gate.bias[1].count_nonzero()
     h, q, u = torch.randn(3, 4, 1536)
     y, (beta, alpha) = gate(h, q, u)
@@ -34,11 +37,11 @@ def test_initialization_and_paths():
     assert (a != alpha).any(0).nonzero().flatten().tolist() == [7]
 
 
-def compare(rows, cuda):
+def compare(rows, cuda, kind=ChannelGate):
     torch.manual_seed(42)
     device = "cuda" if cuda else "cpu"
     dtype = torch.bfloat16 if cuda else torch.float64
-    gate = ChannelGate(1536, 0).to(device=device, dtype=torch.float32 if cuda else dtype)
+    gate = kind(1536, 0).to(device=device, dtype=torch.float32 if cuda else dtype)
     with torch.no_grad():
         gate.up.normal_(std=.075)
         gate.bias[0].fill_(math.log(99.))
@@ -59,10 +62,11 @@ def compare(rows, cuda):
 
 
 @pytest.mark.parametrize("cuda", [False, True])
-def test_update(cuda):
+@pytest.mark.parametrize("kind", [ChannelGate, Rank16Gate])
+def test_update(cuda, kind):
     if cuda and not torch.cuda.is_available():
         pytest.skip("Triton BF16")
-    for error, cosine in compare(257, cuda):
+    for error, cosine in compare(257, cuda, kind):
         assert error < (.01 if cuda else 1e-10)
         assert cosine > (.9999 if cuda else 1 - 1e-10)
 

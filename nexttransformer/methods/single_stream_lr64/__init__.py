@@ -1,4 +1,4 @@
-"""Full-channel retention and write gates. Each path has its own rank-64 bottleneck."""
+"""Full-channel retention and write gates. Each path has its own bottleneck."""
 import math
 
 import torch
@@ -12,19 +12,20 @@ RANK = 64
 
 def reference_update(h, q, branch, down, up, bias):
     x = F.linear(q, down.to(q.dtype))
-    xb, xa = x.split(RANK, dim=-1)
+    xb, xa = x.chunk(2, dim=-1)
     beta = (F.linear(xb, up[0].to(q.dtype)) + bias[0]).sigmoid()
     alpha = 2 * (F.linear(xa, up[1].to(q.dtype)) + bias[1]).sigmoid()
     return (beta * h + alpha * branch).to(h.dtype), (beta.detach(), alpha.detach())
 
 
 class ChannelGate(nn.Module):
+    rank = RANK
     statistics = None
 
     def __init__(self, width, block):
         super().__init__()
-        self.down = nn.Parameter(torch.empty(2 * RANK, width))
-        self.up = nn.Parameter(torch.empty(2, width, RANK))
+        self.down = nn.Parameter(torch.empty(2 * self.rank, width))
+        self.up = nn.Parameter(torch.empty(2, width, self.rank))
         self.bias = nn.Parameter(torch.empty(2, width))
         self.reset_parameters()
         self.init_down()
