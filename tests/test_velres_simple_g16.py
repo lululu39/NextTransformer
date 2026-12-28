@@ -1,0 +1,89 @@
+"""Check the grouped reads, both full state updates and the independent terminal read."""
+import pytest
+import torch
+from torch.nn import functional as F
+
+from nexttransformer.methods.velres_simple_g16 import GroupedSite
+
+
+def test_zero_init_and_last_write():
+    site, head = GroupedSite(96), GroupedSite(96, readout=True)
+    h, v, u = torch.randn(3, 5, 96)
+    for m, k in ((site, 48), (head, 16)):
+        assert m.token_weight.shape == (k, 96) and m.bias.shape == (k,)
+        assert not m.token_weight.count_nonzero() and not m.bias.count_nonzero()
+        assert (m.mix_scales == .01).all()
+    _, gates = site(h, v)
+    assert (gates[..., :16] == 0).all() and (gates[..., 16:] == .5).all()
+    y, m = site.step(h, v, lambda q: u, next_site=head)
+    torch.testing.assert_close(y, h + u)
+    torch.testing.assert_close(m, .5 * (v + u))
+    with torch.no_grad():
+        head.token_weight[0, -1] = 12.
+    q, signed = head(y, m)
+    assert not torch.equal(q, head(y, v)[0])
+    assert signed[:, 0].std() > 0 and not signed[:, 1:].count_nonzero()
+    assert not site.token_weight.count_nonzero()
+
+
+def oracle(h, v, u, prev, w, b, scales):
+    def unit(x, eps=0.):
+        return x * (x.square().mean(-1, True) + eps).clamp_min(1.e-12).rsqrt()
+
+    if u is not None:
+        h = (h + u).bfloat16().double()
+        beta, eta = prev[..., 16:].chunk(2, -1)
+        v = (beta.repeat_interleave(96, -1) * v + eta.repeat_interleave(96, -1) * u).bfloat16().double()
+    z = F.linear(unit(h, 1.e-6), w) * scales.repeat_interleave(16) + b
+    mu = 2 * (.5 * z[..., :16]).tanh()
+    gates = torch.cat((mu, z[..., 16:].sigmoid()), -1)
+    q = unit(unit(h) + mu.repeat_interleave(96, -1) * unit(v, .05**2))
+    return h.bfloat16(), v.bfloat16(), q.bfloat16(), gates
+
+
+def cuda_errors(rows, kind):
+    from nexttransformer.methods.velres_simple_g16.kernels import Boundary
+    torch.manual_seed(437 + torch.cuda.current_device())
+    h, v, u = torch.randn(3, rows, 1536, device="cuda", dtype=torch.bfloat16)
+    v[0].zero_()
+    v[1:20] *= .0001
+    v[20:31] *= 10.
+    u[0].zero_()
+    prev = torch.rand(rows, 48, device="cuda")
+    if kind == "input":
+        u = prev = None
+        v.zero_()
+    k = 16 if kind == "head" else 48
+    w = .38 * torch.randn(k, 1536, device="cuda")
+    b = torch.randn(k, device="cuda")
+    scales = torch.tensor([.027, -.018, .031], device="cuda")[:k//16]
+    inputs = [a.requires_grad_() if a is not None else None for a in (h, v, u, prev, w, b, scales)]
+    ref = [a.detach().double().requires_grad_() if a is not None else None for a in inputs]
+    expected = oracle(*ref)
+    actual = Boundary.apply(*inputs)
+    seeds = [torch.randn_like(t) for t in actual]
+    # The LM head consumes only q. The two returned states have no direct gradient there.
+    outputs = (2,) if kind == "head" else (0, 1, 2, 3)
+
+    def grad(ys, args):
+        return torch.autograd.grad([ys[i] for i in outputs], [x for x in args if x is not None],
+                                   [seeds[i].to(ys[i]) for i in outputs])
+
+    names = [n for n, a in zip(("h", "v", "u", "prior", "weight", "bias", "scales"), inputs) if a is not None]
+    stats = {}
+    for name, a, b0 in zip(["position", "velocity", "query", "controls", *names],
+                           (*actual, *grad(actual, inputs)), (*expected, *grad(expected, ref)), strict=True):
+        x, y = a.double().flatten(), b0.double().flatten()
+        if y.count_nonzero() == 0:
+            assert x.count_nonzero() == 0, name
+            continue
+        err, cosine = ((x - y).norm() / y.norm()).item(), F.cosine_similarity(x, y, dim=0).item()
+        stats[name] = err, cosine
+        assert err < .01 and cosine > .9999, (kind, name, stats)
+    return stats
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+@pytest.mark.parametrize("kind", ["input", "middle", "head"])
+def test_boundary(kind):
+    cuda_errors(257, kind)

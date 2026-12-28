@@ -1,0 +1,116 @@
+"""Two streams with grouped signed reads and unscaled position updates."""
+from typing import NamedTuple
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from nexttransformer.methods.memres_g16_momentum import (
+    GATE_EPS, MomentumSite, _embedding_reset_by_shell, frozen as frozen,
+)
+from nexttransformer.methods.velres import VelRes
+from nexttransformer.models.lm import ReferenceLM
+
+GROUPS = 16
+TAU = .05
+
+
+def unit(x):
+    return x * x.square().mean(-1, keepdim=True).clamp_min(1.e-12).rsqrt()
+
+
+def grouped_product(gate, x):
+    return (gate[..., None] * x.unflatten(-1, (GROUPS, -1))).flatten(-2)
+
+
+def reference_read(h, v, weight, bias, scales):
+    x, m = h.to(weight.dtype), v.to(weight.dtype)
+    inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
+    z = F.linear(x, weight) * inv * scales.repeat_interleave(GROUPS) + bias
+    mu = 2 * torch.tanh(.5 * z[..., :GROUPS])
+    gates = mu if weight.size(0) == GROUPS else torch.cat((mu, z[..., GROUPS:].sigmoid()), -1)
+    soft = m * (m.square().mean(-1, keepdim=True) + TAU**2).rsqrt()
+    return unit(unit(x) + grouped_product(mu, soft)).to(h.dtype), gates
+
+
+def reference_write(h, v, u, gates):
+    beta, eta = gates[..., GROUPS:].chunk(2, -1)
+    velocity = grouped_product(beta, v) + grouped_product(eta, u)
+    return h + u, velocity.to(v.dtype)
+
+
+class Prepared(NamedTuple):
+    velocity: torch.Tensor
+    query: torch.Tensor
+    gates: torch.Tensor
+
+
+class GroupedSite(nn.Module):
+    """The head reads the same two updated states, with just the 16 signed gates."""
+    step = MomentumSite.step
+
+    def __init__(self, width, *, readout=False):
+        super().__init__()
+        families = 1 if readout else 3
+        self.token_weight = nn.Parameter(torch.empty(families * GROUPS, width))
+        self.bias = nn.Parameter(torch.empty(families * GROUPS))
+        self.mix_scales = nn.Parameter(torch.empty(families))
+        self.reset_parameters()
+
+    @torch.no_grad()
+    def reset_parameters(self):
+        self.token_weight.zero_()
+        self.bias.zero_()
+        self.mix_scales.fill_(.01)
+
+    def forward(self, h, memory, *, for_write=False):
+        if isinstance(memory, Prepared):
+            v, q, gates = memory
+        elif h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
+            from .kernels import Boundary
+            h, v, q, gates = Boundary.apply(h, memory, None, None, self.token_weight, self.bias, self.mix_scales)
+        else:
+            v = memory
+            q, gates = reference_read(h, v, self.token_weight, self.bias, self.mix_scales)
+        return (q, gates, h, v) if for_write else (q, gates)
+
+    def write(self, h, v, u, gates, next_site=None):
+        if next_site is not None and h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
+            from .kernels import Boundary
+            y, m, q, c = Boundary.apply(h, v, u, gates, next_site.token_weight,
+                                        next_site.bias, next_site.mix_scales)
+            return y, Prepared(m, q, c)
+        return reference_write(h, v, u, gates)
+
+
+class SimpleVelRes(ReferenceLM):
+    # The independent final signed read already normalizes the mixture.
+    _readout = VelRes._readout
+
+    def __init__(self, config):
+        super().__init__(config)
+        if config.width % GROUPS:
+            raise ValueError("G16 requires 16 equal channel groups")
+        for module in self.modules():
+            if isinstance(module, nn.Embedding):
+                module.reset_parameters = _embedding_reset_by_shell
+        self.residual_maps = nn.ModuleList(GroupedSite(config.width) for _ in range(2 * config.n_layer))
+        self.residual_maps.append(GroupedSite(config.width, readout=True))
+
+    def _ordinary_hidden(self, idx):
+        h = self._embed_reference(idx)
+        v = torch.zeros_like(h)
+        length = idx.size(1)
+        cos_sin = self.cos[:, :length], self.sin[:, :length]
+        for i, layer in enumerate(self.transformer.h):
+            ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
+            window = self._window(i, self.config.n_layer)
+            attn, mlp = self.residual_maps[2 * i], self.residual_maps[2 * i + 1]
+            h, v = attn.step(h, v, layer.attn, ve, cos_sin, window, None, next_site=mlp)
+            self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
+                         sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
+            h, v = mlp.step(h, v, layer.mlp, next_site=self.residual_maps[2 * i + 2])
+        return self.residual_maps[-1](h, v)[0], None
+
+
+model = SimpleVelRes

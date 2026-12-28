@@ -7,14 +7,14 @@ import triton.language as tl
 
 @triton.jit
 def _observe(X, Counts, Moments, Low, High, N, GROUPS: tl.constexpr, BINS: tl.constexpr,
-             LIMIT: tl.constexpr, BLOCK: tl.constexpr):
+             LIMIT: tl.constexpr, BLOCK: tl.constexpr, LOWER: tl.constexpr = 0.):
     # Reduce each tile before updating the site totals, including when all gates are equal.
     k = tl.program_id(1)
     row = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     active = row < N
     x = tl.load(X + row * GROUPS + k, active, 0.)
-    valid = active & (x >= 0.) & (x <= LIMIT)
-    bins = tl.minimum((x * (BINS / LIMIT)).to(tl.int32), BINS - 1)
+    valid = active & (x >= LOWER) & (x <= LIMIT)
+    bins = tl.minimum(((x - LOWER) * (BINS / (LIMIT - LOWER))).to(tl.int32), BINS - 1)
     hist = tl.histogram(bins, 1024, mask=valid)
     j = tl.arange(0, 1024)
     tl.atomic_add(Counts + k * BINS + j, hist, mask=(j < BINS) & (hist != 0), sem="relaxed")
@@ -22,21 +22,22 @@ def _observe(X, Counts, Moments, Low, High, N, GROUPS: tl.constexpr, BINS: tl.co
     tl.atomic_add(Moments + 2 * k, tl.sum(val, 0), sem="relaxed")
     tl.atomic_add(Moments + 2 * k + 1, tl.sum(val * val, 0), sem="relaxed")
     tl.atomic_min(Low + k, tl.min(tl.where(active, x, LIMIT), 0), sem="relaxed")
-    tl.atomic_max(High + k, tl.max(x, 0), sem="relaxed")
+    tl.atomic_max(High + k, tl.max(tl.where(active, x, LOWER), 0), sem="relaxed")
 
 
 class GateHistograms:
     """Keep sufficient statistics on-device without retaining validation activations."""
-    def __init__(self, sites, device, bins, groups=8, limit=1.):
+    def __init__(self, sites, device, bins, groups=8, limit=1., lower=0.):
         if groups not in (1, 8, 16, 32, 64):
             raise ValueError("Expected 1, 8, 16, 32 or 64 gates")
+        self.lower = lower
         self.limit = limit
         self.groups = groups
         self.bins = bins
         self.counts = torch.zeros((sites, groups, bins), dtype=torch.int32, device=device)
         self.moments = torch.zeros((sites, groups, 2), dtype=torch.float64, device=device)
         self.low = torch.full((sites, groups), limit, dtype=torch.float32, device=device)
-        self.high = torch.zeros_like(self.low)
+        self.high = torch.full_like(self.low, lower)
 
     def capture(self, i, module, inputs, outputs):
         self.observe(i, outputs[1])
@@ -44,7 +45,7 @@ class GateHistograms:
     def observe(self, i, values):
         n = values.numel() // self.groups
         _observe[(triton.cdiv(n, 2048), self.groups)](
-            values, self.counts[i], self.moments[i], self.low[i], self.high[i], n, self.groups, self.bins, self.limit, 2048)
+            values, self.counts[i], self.moments[i], self.low[i], self.high[i], n, self.groups, self.bins, self.limit, 2048, self.lower)
 
     def finish(self, tokens, world):
         if world > 1:

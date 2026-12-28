@@ -61,12 +61,45 @@ def _measure_channels(model, evaluate, pending, *args, **kwargs):
     return result
 
 
+def _measure_velocity(model, evaluate, pending, *args, **kwargs):
+    """Observe all 46 writes and the independent signed read after the last FFN."""
+    from launch.alternating_g16_stats import GateHistograms
+
+    sites = model.residual_maps
+    device = kwargs["device"]
+    reads = GateHistograms(len(sites), device, BINS, groups=16, lower=-2., limit=2.)
+    beta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
+    eta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
+
+    def capture(i, module, inputs, outputs):
+        gates = outputs[1]
+        reads.observe(i, gates[..., :16].contiguous())
+        if i < len(sites) - 1:
+            beta.observe(i, gates[..., 16:32].contiguous())
+            eta.observe(i, gates[..., 32:].contiguous())
+
+    hooks = [site.register_forward_hook(partial(capture, i)) for i, site in enumerate(sites)]
+    try:
+        result = evaluate(model, *args, **kwargs)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    for kind, hist in (("mu", reads), ("beta", beta), ("eta", eta)):
+        records = hist.finish(result["input_tokens"], kwargs["world"])
+        if kind == "mu" and records:
+            records["readout"] = records.pop(f"attn_{len(sites) // 2 + 1:02d}")
+        pending[kind] = records
+    return result
+
+
 def install(trainer):
     evaluate = trainer.evaluate_bpb
     pending = {}
 
     def measured(model, *args, **kwargs):
         method = model.config.method
+        if method == "velres_simple_g16" and kwargs.get("split", "val") == "val":
+            return _measure_velocity(model, evaluate, pending, *args, **kwargs)
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         velocity = method == "velres_dual_g16"
@@ -128,15 +161,16 @@ def install(trainer):
                 data = {}
                 for kind, records in pending.items():
                     limit = 2. if kind == "alpha" and self.model_config.method != "velres_dual_g16" else 1.
+                    lower, limit = (-2., 2.) if kind == "mu" else (0., limit)
                     path = self.path.parent / kind / f"step_{step:08d}.json"
                     atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
-                                           interval=[0., limit], sites=records))
+                                           interval=[lower, limit], sites=records))
                     if self.run is None:
                         continue
                     import numpy as np
                     import wandb
                     # W&B supports at most 512 bins. Keep 1,000 bins locally.
-                    edges = np.linspace(0., limit, BINS // 2 + 1)
+                    edges = np.linspace(lower, limit, BINS // 2 + 1)
                     for name, record in records.items():
                         bins = np.asarray(record["counts"]).reshape(-1, 2).sum(1)
                         data[f"{kind}/{name}"] = wandb.Histogram(np_histogram=(bins, edges))
