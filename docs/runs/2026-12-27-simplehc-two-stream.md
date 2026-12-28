@@ -44,3 +44,16 @@ CE difference was 0.00001336. Capped CORE-22 and sharded backward passed.
 The three-update full-batch smoke test recorded 25 fast calls per rank
 (one DDP warmup and 24 microbatches). The launcher also checks the difference
 in the upstream dispatch counter across every optimizer update.
+
+## Continuation to 24K on December 28
+
+The fast two-stream run reached step 8,000 with periodic validation BPB
+0.7777666 and CORE-22 × 100 of 22.6202. After the owner stopped the fixed
+β = 0 trial at logged step 3,380 and requested removal of its checkpoints,
+resume [the same SimpleHC run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a3f125f8)
+from step 8,000. Keep the original 2K and 8K snapshots, training revision
+`18123e46acc08b7c70628d0811f9f194d59d7d9a`, two streams, K = 4, research
+mode, and `simplehc_fast`. Restore all eight data cursors, optimizer states
+and RNGs. Use the original 46,875-step schedule through update 24,000
+(25,165,824,000 input tokens). Full CORE-22 runs at steps 16,000 and
+24,000. The original MoE VelRes job follows this extension.
