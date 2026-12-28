@@ -67,7 +67,7 @@ def install(trainer):
 
     def measured(model, *args, **kwargs):
         method = model.config.method
-        if method == "single_stream_lr64" and kwargs.get("split", "val") == "val":
+        if method in ("single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         has_alpha = method in ("single_stream_g16_alpha", "single_stream_g16_dual")
         grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")

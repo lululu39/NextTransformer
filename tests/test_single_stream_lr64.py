@@ -65,3 +65,24 @@ def test_update(cuda):
     for error, cosine in compare(257, cuda):
         assert error < (.01 if cuda else 1e-10)
         assert cosine > (.9999 if cuda else 1 - 1e-10)
+
+
+def test_kimi_style_init():
+    from types import SimpleNamespace
+    from nexttransformer.methods.single_stream_lr64_kda import init
+
+    torch.manual_seed(42)
+    gate = ChannelGate(1536, 0)
+    bias = gate.bias.detach().clone()
+    init(SimpleNamespace(residual_maps=[gate]))
+    assert torch.equal(gate.bias, bias)
+    for weights in (gate.down, gate.up):
+        halves = weights.view(2, -1)
+        torch.testing.assert_close(halves.std(1), torch.full((2,), .02), atol=.0003, rtol=0.)
+        assert not torch.equal(*halves)
+    h, q, u = torch.randn(3, 8, 1536)
+    y, (beta, alpha) = gate(h, q, u)
+    assert beta.std() > 0 and alpha.std() > 0
+    y.sum().backward()
+    for p in (gate.down, gate.up):
+        assert (p.grad.view(2, -1).norm(dim=1) > 0).all()

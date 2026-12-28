@@ -1,0 +1,12 @@
+{
+  "name": "single_stream_lr64_kda",
+  "title": "Single-stream channel gates with rank-64 projections and Kimi-style initialization",
+  "family": "residual",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 5888,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
