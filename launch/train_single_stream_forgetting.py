@@ -38,7 +38,7 @@ def install(trainer):
     pending = {}
 
     def measured(model, *args, **kwargs):
-        if model.config.method not in ("single_stream_forgetting", "alternating_g16") or kwargs.get("split", "val") != "val":
+        if model.config.method not in ("single_stream_forgetting", "single_stream_forgetting_ste", "alternating_g16") or kwargs.get("split", "val") != "val":
             return evaluate(model, *args, **kwargs)
         world, tokens = kwargs["world"], kwargs["tokens"]
         sites = model.residual_maps
