@@ -85,6 +85,10 @@ class DualWrite(torch.autograd.Function):
         dz = torch.empty_like(gates)
         _write[(n,)](h, branch, gates, None, dy.contiguous(), dh, du, dz, *ctx.shape)
         parts = gates.new_empty((triton.cdiv(n, 64), 32, d + 1))
-        _project_backward[(triton.cdiv(d, 64), parts.size(0))](q, weight, dz, dq, parts, n, d, 64, 64)
+        # Narrow the channel tile to avoid spilling both FP32 products on H100.
+        # Keep 64 rows and four warps to preserve the bias reduction order.
+        cols = 16
+        grid = (triton.cdiv(d, cols), parts.size(0))
+        _project_backward[grid](q, weight, dz, dq, parts, n, d, 64, cols, num_warps=4)
         grad = parts.sum(0)
         return dh, dq, du, grad[:, :d].contiguous(), grad[:, d].contiguous()
