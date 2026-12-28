@@ -26,3 +26,7 @@ seed 42, eight H100s, context 2,048, microbatch eight, eight accumulation
 rounds, and the original auxiliary AdamW group. Keep 2K and 4K checkpoints.
 Collect BPB and per-group gate histograms every 250 updates including
 step zero. The 8K full CORE evaluation falls beyond this prefix.
+
+The owner stopped this run early. The last logged update was 1,620.
+The training and smoke checkpoints were removed at the owner's request.
+The logs, curves and evaluation records remain available.

@@ -1,0 +1,12 @@
+{
+  "name": "velres_dual_g16",
+  "family": "residual",
+  "title": "Signed VelRes (independent G16 retention and writing)",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

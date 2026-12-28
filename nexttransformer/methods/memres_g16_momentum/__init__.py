@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from nexttransformer.models.lm import ReferenceLM
 
 GATE_EPS = 1e-6
+DUAL_G16_ROWS = 3 + 2 * 16
 FOUR_BAND = tuple(rate for rate in (.2, .4, .6, .8) for _ in range(4))
 frozen = ("resid_lambdas", "x0_lambdas", "backout_lambda")
 
@@ -29,7 +30,10 @@ def reference_read(h, memory, weight, bias, readout=False, relative_mu=False, so
     else:
         z = F.linear(x, weight) * inv + bias
     steps = 2 * z[..., 1:write_start].sigmoid() if bounded_steps else F.softplus(z[..., 1:write_start])
-    if weight.size(0) <= write_start or readout:
+    if weight.size(0) == DUAL_G16_ROWS:
+        mu = z[..., :1]
+        controls = torch.cat((mu, steps, z[..., write_start:].sigmoid()), -1)
+    elif weight.size(0) <= write_start or readout:
         mu = z[..., :1]
         # The optional readout row uses the same scale as mu.
         controls = torch.cat((mu, steps, z[..., write_start:]) if readout else (mu, steps), -1)
@@ -87,6 +91,11 @@ def reference_write(h, memory, force, controls, eta_first, fixed_beta=None, beta
     if controls.size(-1) == write_start + 1:
         # ReferenceLM._readout applies the existing final RMSNorm.
         return (x + controls[..., write_start:write_start + 1] * m).to(h.dtype), None
+    if controls.size(-1) == DUAL_G16_ROWS:
+        beta, alpha = controls[..., 3:].chunk(2, -1)
+        velocity = (beta[..., None] * m.unflatten(-1, (16, -1))
+                    + alpha[..., None] * step.unflatten(-1, (16, -1)))
+        return x, velocity.flatten(-2).to(memory.dtype)
     # The projected G16 variants append a single logit to the 20 native controls.
     projected = controls.size(-1) == 21
     if projected:
@@ -112,6 +121,8 @@ def reference_write(h, memory, force, controls, eta_first, fixed_beta=None, beta
 class MomentumSite(nn.Module):
     """One sublayer. Velocity writes use dynamic gates, static gates or a fixed retention endpoint."""
 
+    write_groups = 1
+
     def __init__(self, width, rates=(), static_beta=False, *, fixed_beta=None, beta_scale=1., project=False,
                  readout=False, relative_mu=False, unsplit=False,
                  softmax_read=False, velocity_tau=0., bounded_steps=False, query_read=False, signed_read=False, defer_norm=False):
@@ -121,6 +132,9 @@ class MomentumSite(nn.Module):
         if unsplit and (not signed_read or static_beta or project or (rates and len(rates) != 16)):
             raise ValueError("Unsplit VelRes uses the signed read and fixed or dynamic G16 retention")
         # μ, then one or two position gains, then the unchanged write controls.
+        if self.write_groups > 1 and (not signed_read or unsplit or static_beta or project
+                                      or fixed_beta is not None or (rates and len(rates) != self.write_groups)):
+            raise ValueError("Grouped velocity writes require aligned signed G16 controls")
         self.write_start = 2 if unsplit else 3
         self.fixed_beta = fixed_beta
         self.beta_scale = beta_scale
@@ -148,15 +162,17 @@ class MomentumSite(nn.Module):
         if query_read and not (softmax_read and velocity_tau > 0 and bounded_steps and not project and not static_beta):
             raise ValueError("Shared queries require the bounded soft-velocity layout")
         # Keep parameter names, registration order and gate rows of the trained checkpoints.
-        rows = self.write_start + int(self.writes_velocity) + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
+        write_rows = self.write_groups if self.writes_velocity else 0
+        rows = self.write_start + write_rows + (0 if self.static_beta else len(rates)) + int(project) + int(readout)
         self.mu = nn.Parameter(torch.empty(1))
         self.steps = nn.Parameter(torch.empty(self.write_start - 1))
         self.token_weight = nn.Parameter(torch.empty(rows, width))
         # The query rows are direct dot products. Keep the step and write scales.
         n_scales = 1 + int(self.writes_velocity) if query_read else (3 if self.writes_velocity or readout else 2)
-        self.mix_scales = nn.Parameter(torch.empty(n_scales))
+        # The grouped write learns its own modulation scale, independent of retention.
+        self.mix_scales = nn.Parameter(torch.empty(n_scales + int(write_rows > 1)))
         if self.writes_velocity:
-            self.write_bias = nn.Parameter(torch.empty(1 + len(rates) + int(project)))
+            self.write_bias = nn.Parameter(torch.empty(write_rows + len(rates) + int(project)))
         if readout:
             self.gamma_bias = nn.Parameter(torch.empty(1))
         self.reset_parameters()
@@ -179,7 +195,11 @@ class MomentumSite(nn.Module):
         if self.writes_velocity:
             # Rates are desired initial retentions, including 1 at the midpoint of (0, 2).
             logits = [math.log(p / (self.beta_scale - p)) for p in self.rates]
-            logits.insert(0 if self.eta_first else 1, 0.)
+            if self.write_groups == 1:
+                logits.insert(0 if self.eta_first else 1, 0.)
+            else:
+                alpha = (math.sqrt(1. - p * p) for p in self.rates)
+                logits.extend(math.log(a / (1. - a)) for a in alpha)
             if self.project:
                 logits.append(0.)  # sigmoid(0) = 0.5
             self.write_bias.copy_(self.write_bias.new_tensor(logits))
@@ -254,10 +274,13 @@ class MomentumSite(nn.Module):
         return read(h, memory, weight, self.gamma_bias.to(dtype), False, False, self.softmax_read,
                     self.velocity_tau, False, False, self.signed_read, self.defer_norm)[0]
 
-    def step(self, h, memory, branch, *args, **kwargs):
+    def step(self, h, memory, branch, *args, next_site=None, **kwargs):
         """Run one attention or FFN branch and route both state gradients through its read."""
         q, controls, h, memory = self(h, memory, for_write=True)
         force = branch(q, *args, **kwargs)
+        return self.write(h, memory, force, controls, next_site)
+
+    def write(self, h, memory, force, controls, next_site=None):
         write = reference_write
         if h.is_cuda and h.dtype == torch.bfloat16:
             from .kernels import Write
@@ -273,6 +296,7 @@ def _embedding_reset_by_shell():
 
 
 class GroupMomentum(ReferenceLM):
+    site_type = MomentumSite
     rates = FOUR_BAND
     static_beta = False
     unsplit = False
@@ -297,7 +321,7 @@ class GroupMomentum(ReferenceLM):
         count = 2 * len(self.transformer.h)
         rates = self.rates if self.fixed_beta is None else ()
         self.residual_maps = nn.ModuleList(
-            MomentumSite(config.width, rates if i < count - 1 else (), self.static_beta,
+            self.site_type(config.width, rates if i < count - 1 else (), self.static_beta,
                          unsplit=self.unsplit, fixed_beta=self.fixed_beta if i < count - 1 else None,
                          beta_scale=self.beta_scale if i < count - 1 else 1.,
                          project=self.project_velocity and i < count - 1,
@@ -318,10 +342,11 @@ class GroupMomentum(ReferenceLM):
             ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
             window = self._window(i, depth)
             attn, mlp = self.residual_maps[2 * i], self.residual_maps[2 * i + 1]
-            h, memory = attn.step(h, memory, layer.attn, ve, cos_sin, window, None)
+            h, memory = attn.step(h, memory, layer.attn, ve, cos_sin, window, None, next_site=mlp)
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, memory = mlp.step(h, memory, layer.mlp)
+            following = self.residual_maps[2 * i + 2] if i + 1 < depth else None
+            h, memory = mlp.step(h, memory, layer.mlp, next_site=following)
         return h, None
 
 
