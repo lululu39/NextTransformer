@@ -1,0 +1,12 @@
+{
+  "name": "velres_simple_g16_alpha",
+  "family": "residual",
+  "title": "Simple VelRes with a shared scalar step per token and sublayer",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

@@ -70,13 +70,16 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
     reads = GateHistograms(len(sites), device, BINS, groups=16, lower=-2., limit=2.)
     beta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
     eta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
+    alpha = GateHistograms(len(sites) - 1, device, BINS, groups=1, limit=2.) if model.scalar_step else None
 
     def capture(i, module, inputs, outputs):
         gates = outputs[1]
         reads.observe(i, gates[..., :16].contiguous())
         if i < len(sites) - 1:
             beta.observe(i, gates[..., 16:32].contiguous())
-            eta.observe(i, gates[..., 32:].contiguous())
+            eta.observe(i, gates[..., 32:48].contiguous())
+            if alpha is not None:
+                alpha.observe(i, gates[..., 48:].contiguous())
 
     hooks = [site.register_forward_hook(partial(capture, i)) for i, site in enumerate(sites)]
     try:
@@ -84,6 +87,8 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
     finally:
         for hook in hooks:
             hook.remove()
+    if alpha is not None:
+        pending["alpha"] = alpha.finish(result["input_tokens"], kwargs["world"])
     for kind, hist in (("mu", reads), ("beta", beta), ("eta", eta)):
         records = hist.finish(result["input_tokens"], kwargs["world"])
         if kind == "mu" and records:
@@ -98,7 +103,7 @@ def install(trainer):
 
     def measured(model, *args, **kwargs):
         method = model.config.method
-        if method == "velres_simple_g16" and kwargs.get("split", "val") == "val":
+        if method in ("velres_simple_g16", "velres_simple_g16_alpha") and kwargs.get("split", "val") == "val":
             return _measure_velocity(model, evaluate, pending, *args, **kwargs)
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)

@@ -31,17 +31,21 @@ def oracle(h, v, u, prev, w, b, scales):
         return x * (x.square().mean(-1, True) + eps).clamp_min(1.e-12).rsqrt()
 
     if u is not None:
+        if prev.size(-1) == 49:
+            u = prev[..., 48:] * u
         h = (h + u).bfloat16().double()
-        beta, eta = prev[..., 16:].chunk(2, -1)
+        beta, eta = prev[..., 16:48].chunk(2, -1)
         v = (beta.repeat_interleave(96, -1) * v + eta.repeat_interleave(96, -1) * u).bfloat16().double()
-    z = F.linear(unit(h, 1.e-6), w) * scales.repeat_interleave(16) + b
+    z = F.linear(unit(h, 1.e-6), w) * scales.repeat_interleave(16)[:w.size(0)] + b
     mu = 2 * (.5 * z[..., :16]).tanh()
-    gates = torch.cat((mu, z[..., 16:].sigmoid()), -1)
+    gates = torch.cat((mu, z[..., 16:48].sigmoid()), -1)
+    if w.size(0) == 49:
+        gates = torch.cat((gates, 2 * z[..., 48:].sigmoid()), -1)
     q = unit(unit(h) + mu.repeat_interleave(96, -1) * unit(v, .05**2))
     return h.bfloat16(), v.bfloat16(), q.bfloat16(), gates
 
 
-def cuda_errors(rows, kind):
+def cuda_errors(rows, kind, scalar_step=False):
     from nexttransformer.methods.velres_simple_g16.kernels import Boundary
     torch.manual_seed(437 + torch.cuda.current_device())
     h, v, u = torch.randn(3, rows, 1536, device="cuda", dtype=torch.bfloat16)
@@ -49,14 +53,17 @@ def cuda_errors(rows, kind):
     v[1:20] *= .0001
     v[20:31] *= 10.
     u[0].zero_()
-    prev = torch.rand(rows, 48, device="cuda")
+    k = 49 if scalar_step else 48
+    prev = torch.rand(rows, k, device="cuda")
+    if scalar_step:
+        prev[:, 48].mul_(2.)
     if kind == "input":
         u = prev = None
         v.zero_()
-    k = 16 if kind == "head" else 48
+    k = 16 if kind == "head" else k
     w = .38 * torch.randn(k, 1536, device="cuda")
     b = torch.randn(k, device="cuda")
-    scales = torch.tensor([.027, -.018, .031], device="cuda")[:k//16]
+    scales = torch.tensor([.027, -.018, .031, .013], device="cuda")[:(k + 15)//16]
     inputs = [a.requires_grad_() if a is not None else None for a in (h, v, u, prev, w, b, scales)]
     ref = [a.detach().double().requires_grad_() if a is not None else None for a in inputs]
     expected = oracle(*ref)
@@ -85,5 +92,27 @@ def cuda_errors(rows, kind):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
 @pytest.mark.parametrize("kind", ["input", "middle", "head"])
-def test_boundary(kind):
-    cuda_errors(257, kind)
+@pytest.mark.parametrize("scalar_step", [False, True])
+def test_boundary(kind, scalar_step):
+    cuda_errors(257, kind, scalar_step)
+
+
+def test_shared_step():
+    site = GroupedSite(96, scalar_step=True).double()
+    head = GroupedSite(96, readout=True, scalar_step=True)
+    assert head.token_weight.shape == (16, 96)
+    h, v, f = torch.randn(3, 5, 96, dtype=torch.float64)
+    _, gates = site(h, v)
+    assert gates.shape == (5, 49)
+    torch.testing.assert_close(gates[:, 48], torch.full_like(gates[:, 48], .05))
+    y, m = site.step(h, v, lambda _: f)
+    torch.testing.assert_close(y, h + .05 * f)
+    torch.testing.assert_close(m, .5 * v + .025 * f)
+    (y.sum() + m.sum()).backward()
+    expected = 1.5 * f.sum() * .05 * (1 - .05 / 2)
+    torch.testing.assert_close(site.bias.grad[48], expected)
+    with torch.no_grad():
+        site.token_weight[48, -1] = 50.
+    _, changed = site(h, v)
+    assert torch.equal(gates[:, :48], changed[:, :48])
+    assert changed[:, 48].std() > 0.

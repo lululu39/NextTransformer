@@ -1,4 +1,5 @@
-"""Two streams with grouped signed reads and unscaled position updates."""
+"""Two streams with grouped signed reads and an optional scalar step."""
+import math
 from typing import NamedTuple
 
 import torch
@@ -26,17 +27,24 @@ def grouped_product(gate, x):
 def reference_read(h, v, weight, bias, scales):
     x, m = h.to(weight.dtype), v.to(weight.dtype)
     inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
-    z = F.linear(x, weight) * inv * scales.repeat_interleave(GROUPS) + bias
+    scale = scales[:3].repeat_interleave(GROUPS)
+    if weight.size(0) == 49:
+        scale = torch.cat((scale, scales[3:]))
+    z = F.linear(x, weight) * inv * scale + bias
     mu = 2 * torch.tanh(.5 * z[..., :GROUPS])
-    gates = mu if weight.size(0) == GROUPS else torch.cat((mu, z[..., GROUPS:].sigmoid()), -1)
+    gates = mu if weight.size(0) == GROUPS else torch.cat((mu, z[..., 16:48].sigmoid()), -1)
+    if weight.size(0) == 49:
+        gates = torch.cat((gates, 2 * z[..., 48:].sigmoid()), -1)
     soft = m * (m.square().mean(-1, keepdim=True) + TAU**2).rsqrt()
     return unit(unit(x) + grouped_product(mu, soft)).to(h.dtype), gates
 
 
 def reference_write(h, v, u, gates):
-    beta, eta = gates[..., GROUPS:].chunk(2, -1)
+    beta, eta = gates[..., 16:48].chunk(2, -1)
+    if gates.size(-1) == 49:
+        u = u * gates[..., 48:]
     velocity = grouped_product(beta, v) + grouped_product(eta, u)
-    return h + u, velocity.to(v.dtype)
+    return (h + u).to(h.dtype), velocity.to(v.dtype)
 
 
 class Prepared(NamedTuple):
@@ -49,12 +57,14 @@ class GroupedSite(nn.Module):
     """The head reads the same two updated states, with just the 16 signed gates."""
     step = MomentumSite.step
 
-    def __init__(self, width, *, readout=False):
+    def __init__(self, width, *, readout=False, scalar_step=False):
         super().__init__()
         families = 1 if readout else 3
-        self.token_weight = nn.Parameter(torch.empty(families * GROUPS, width))
-        self.bias = nn.Parameter(torch.empty(families * GROUPS))
-        self.mix_scales = nn.Parameter(torch.empty(families))
+        self.scalar_step = scalar_step and not readout
+        rows = families * GROUPS + int(self.scalar_step)
+        self.token_weight = nn.Parameter(torch.empty(rows, width))
+        self.bias = nn.Parameter(torch.empty(rows))
+        self.mix_scales = nn.Parameter(torch.empty(families + int(self.scalar_step)))
         self.reset_parameters()
 
     @torch.no_grad()
@@ -62,6 +72,8 @@ class GroupedSite(nn.Module):
         self.token_weight.zero_()
         self.bias.zero_()
         self.mix_scales.fill_(.01)
+        if self.scalar_step:
+            self.bias[48] = math.log(.05 / 1.95)
 
     def forward(self, h, memory, *, for_write=False):
         if isinstance(memory, Prepared):
@@ -84,6 +96,8 @@ class GroupedSite(nn.Module):
 
 
 class SimpleVelRes(ReferenceLM):
+    scalar_step = False
+
     # The independent final signed read already normalizes the mixture.
     _readout = VelRes._readout
 
@@ -94,7 +108,9 @@ class SimpleVelRes(ReferenceLM):
         for module in self.modules():
             if isinstance(module, nn.Embedding):
                 module.reset_parameters = _embedding_reset_by_shell
-        self.residual_maps = nn.ModuleList(GroupedSite(config.width) for _ in range(2 * config.n_layer))
+        self.residual_maps = nn.ModuleList(
+            GroupedSite(config.width, scalar_step=self.scalar_step) for _ in range(2 * config.n_layer)
+        )
         self.residual_maps.append(GroupedSite(config.width, readout=True))
 
     def _ordinary_hidden(self, idx):
