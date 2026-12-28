@@ -33,12 +33,42 @@ def summarize(values, world):
             for i, ((m, s, a, b), c) in enumerate(zip(stats, counts.tolist(), strict=True))}
 
 
+def _measure_channels(model, evaluate, pending, *args, **kwargs):
+    """The fused up projection streams statistics into 16 reporting slices per site."""
+    from launch.alternating_g16_stats import GateHistograms
+
+    sites = model.residual_maps
+    if model.config.width % 16 or BINS != 1000:
+        raise ValueError("Channel logging expects 16 equal slices and 1,000 histogram bins")
+    histograms = [GateHistograms(len(sites), kwargs["device"], BINS, groups=16) for _ in range(2)]
+    for i, site in enumerate(sites):
+        site.statistics = tuple((h.counts[i], h.moments[i], h.low[i], h.high[i]) for h in histograms)
+    try:
+        result = evaluate(model, *args, **kwargs)
+    finally:
+        for site in sites:
+            site.statistics = None
+    elements = result["input_tokens"] * (model.config.width // 16)
+    for key, h in zip(("beta", "alpha"), histograms, strict=True):
+        # Each rank fits int32. The global total for a 96-channel slice exceeds it.
+        h.counts = h.counts.long()
+        if key == "alpha":
+            h.moments[..., 0].mul_(2)
+            h.moments[..., 1].mul_(4)
+            h.low.mul_(2)
+            h.high.mul_(2)
+        pending[key] = h.finish(elements, kwargs["world"])
+    return result
+
+
 def install(trainer):
     evaluate = trainer.evaluate_bpb
     pending = {}
 
     def measured(model, *args, **kwargs):
         method = model.config.method
+        if method == "single_stream_lr64" and kwargs.get("split", "val") == "val":
+            return _measure_channels(model, evaluate, pending, *args, **kwargs)
         has_alpha = method in ("single_stream_g16_alpha", "single_stream_g16_dual")
         grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
         scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
