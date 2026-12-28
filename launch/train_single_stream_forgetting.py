@@ -120,7 +120,8 @@ def install(trainer):
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         velocity = method == "velres_dual_g16"
-        has_alpha = velocity or method in ("single_stream_g16_alpha", "single_stream_g16_dual", "single_stream_g16_dual_alpha05",
+        extra_step = method == "single_stream_g16_dual_step"
+        has_alpha = velocity or extra_step or method in ("single_stream_g16_alpha", "single_stream_g16_dual", "single_stream_g16_dual_alpha05",
                                            "single_stream_g32", "single_stream_g64")
         grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
         scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
@@ -139,10 +140,17 @@ def install(trainer):
                 alpha_limit = 1. if velocity else 2.
                 writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=write_groups, limit=alpha_limit)
 
+                if extra_step:
+                    steps = GateHistograms(len(sites), kwargs["device"], BINS, groups=1, limit=2.)
+
                 def capture(i, module, inputs, outputs):
-                    beta, alpha = outputs[1][..., 3:].chunk(2, -1) if velocity else outputs[1]
+                    if extra_step:
+                        beta, write, alpha = outputs[1]
+                        steps.observe(i, alpha.contiguous())
+                    else:
+                        beta, write = outputs[1][..., 3:].chunk(2, -1) if velocity else outputs[1]
                     hist.observe(i, beta.contiguous())
-                    writes.observe(i, alpha.contiguous())
+                    writes.observe(i, write.contiguous())
             else:
                 capture = hist.capture
         else:
@@ -163,7 +171,10 @@ def install(trainer):
                 hook.remove()
         if grouped:
             pending["beta"] = hist.finish(tokens, world)
-            if has_alpha:
+            if extra_step:
+                pending["eta"] = writes.finish(tokens, world)
+                pending["alpha"] = steps.finish(tokens, world)
+            elif has_alpha:
                 pending["alpha"] = writes.finish(tokens, world)
         else:
             if any(count * world != tokens for count in offsets):
@@ -177,7 +188,9 @@ def install(trainer):
                 step = event["step"]
                 data = {}
                 for kind, records in pending.items():
-                    limit = 2. if kind == "alpha" and self.model_config.method != "velres_dual_g16" else 1.
+                    two = (kind == "alpha" and self.model_config.method != "velres_dual_g16"
+                           or kind == "eta" and self.model_config.method == "single_stream_g16_dual_step")
+                    limit = 2. if two else 1.
                     lower, limit = (-2., 2.) if kind == "mu" else (0., limit)
                     path = self.path.parent / kind / f"step_{step:08d}.json"
                     atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
