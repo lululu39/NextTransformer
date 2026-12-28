@@ -69,7 +69,7 @@ def install(trainer):
         method = model.config.method
         if method in ("single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
-        has_alpha = method in ("single_stream_g16_alpha", "single_stream_g16_dual")
+        has_alpha = method in ("single_stream_g16_alpha", "single_stream_g16_dual", "single_stream_g64")
         grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
         scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
         if not (scalar or grouped) or kwargs.get("split", "val") != "val":
@@ -78,9 +78,10 @@ def install(trainer):
         sites = model.residual_maps
         if grouped:
             from launch.alternating_g16_stats import GateHistograms
-            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=8 if method == "alternating_g16" else 16)
+            groups = {"alternating_g16": 8, "single_stream_g64": 64}.get(method, 16)
+            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=groups)
             if has_alpha:
-                write_groups = 16 if method == "single_stream_g16_dual" else 1
+                write_groups = 1 if method == "single_stream_g16_alpha" else groups
                 writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=write_groups, limit=2.)
 
                 def capture(i, module, inputs, outputs):

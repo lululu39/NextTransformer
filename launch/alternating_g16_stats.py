@@ -28,8 +28,8 @@ def _observe(X, Counts, Moments, Low, High, N, GROUPS: tl.constexpr, BINS: tl.co
 class GateHistograms:
     """Keep sufficient statistics on-device without retaining validation activations."""
     def __init__(self, sites, device, bins, groups=8, limit=1.):
-        if groups not in (1, 8, 16):
-            raise ValueError("Expected one, eight or sixteen gates")
+        if groups not in (1, 8, 16, 64):
+            raise ValueError("Expected 1, 8, 16 or 64 gates")
         self.limit = limit
         self.groups = groups
         self.bins = bins
@@ -70,7 +70,7 @@ class GateHistograms:
                        for k, (m, s, a, b) in enumerate(row)]
             pooled = records.pop()
             if self.groups > 1:
-                indices = range(16) if self.groups == 16 else range((i // 2) % 2, 16, 2)
+                indices = range((i // 2) % 2, 16, 2) if self.groups == 8 else range(self.groups)
                 pooled["groups"] = {str(k): r for k, r in zip(indices, records, strict=True)}
             result[f"{('attn', 'ffn')[i % 2]}_{i // 2 + 1:02d}"] = pooled
         return result
