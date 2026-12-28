@@ -38,14 +38,16 @@ def install(trainer):
     pending = {}
 
     def measured(model, *args, **kwargs):
-        if model.config.method not in ("single_stream_forgetting", "single_stream_forgetting_ste", "alternating_g16") or kwargs.get("split", "val") != "val":
+        method = model.config.method
+        grouped = method in ("alternating_g16", "single_stream_g16")
+        scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
+        if not (scalar or grouped) or kwargs.get("split", "val") != "val":
             return evaluate(model, *args, **kwargs)
         world, tokens = kwargs["world"], kwargs["tokens"]
         sites = model.residual_maps
-        grouped = model.config.method == "alternating_g16"
         if grouped:
             from launch.alternating_g16_stats import GateHistograms
-            hist = GateHistograms(len(sites), kwargs["device"], BINS)
+            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=sites[0].bias.numel())
             capture = hist.capture
         else:
             values = torch.empty(len(sites), tokens // world, device=kwargs["device"], dtype=torch.float32)
