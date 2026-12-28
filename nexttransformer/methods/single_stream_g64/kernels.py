@@ -1,4 +1,4 @@
-"""Dual G64 update fused with the next sublayer's pre-norm, in both directions."""
+"""Grouped dual-gate update fused with the next sublayer's pre-norm, in both directions."""
 import torch
 import triton
 import triton.language as tl
@@ -8,17 +8,19 @@ from flash_residuals.ops.common._primitives import _bf
 
 
 @triton.jit
-def _write_norm(H, U, Logits, B, Y, Gates, QNext, Inv, EPS: tl.constexpr):
+def _write_norm(H, U, Logits, B, Y, Gates, QNext, Inv, EPS: tl.constexpr, GROUPS: tl.constexpr):
     row = tl.program_id(0)
-    g = tl.arange(0, 64)
-    j = tl.arange(0, 32)
-    k = row * 128 + g
+    width: tl.constexpr = 1536 // GROUPS
+    padded: tl.constexpr = 2048 // GROUPS
+    g = tl.arange(0, GROUPS)
+    j = tl.arange(0, padded)
+    k = row * (2 * GROUPS) + g
     beta = tl.sigmoid(tl.load(Logits + k) + tl.load(B + g).to(tl.float32))
-    alpha = 2. * tl.sigmoid(tl.load(Logits + k + 64) + tl.load(B + 64 + g).to(tl.float32))
+    alpha = 2. * tl.sigmoid(tl.load(Logits + k + GROUPS) + tl.load(B + GROUPS + g).to(tl.float32))
     tl.store(Gates + k, beta)
-    tl.store(Gates + k + 64, alpha)
-    offset = (row * 64 + g[:, None]) * 24 + j[None, :]
-    live = j[None, :] < 24
+    tl.store(Gates + k + GROUPS, alpha)
+    offset = (row * GROUPS + g[:, None]) * width + j[None, :]
+    live = j[None, :] < width
     h = tl.load(H + offset, live, 0.).to(tl.float32)
     u = tl.load(U + offset, live, 0.).to(tl.float32)
     y = _bf(tl.fma(beta[:, None], h, alpha[:, None] * u))
@@ -31,19 +33,21 @@ def _write_norm(H, U, Logits, B, Y, Gates, QNext, Inv, EPS: tl.constexpr):
 
 
 @triton.jit
-def _backward(H, U, Gates, Y, Inv, DY, DQNext, DH, DU, DZ):
+def _backward(H, U, Gates, Y, Inv, DY, DQNext, DH, DU, DZ, GROUPS: tl.constexpr):
     row = tl.program_id(0)
-    g = tl.arange(0, 64)
-    j = tl.arange(0, 32)
-    k = row * 128 + g
-    offset = (row * 64 + g[:, None]) * 24 + j[None, :]
-    live = j[None, :] < 24
+    width: tl.constexpr = 1536 // GROUPS
+    padded: tl.constexpr = 2048 // GROUPS
+    g = tl.arange(0, GROUPS)
+    j = tl.arange(0, padded)
+    k = row * (2 * GROUPS) + g
+    offset = (row * GROUPS + g[:, None]) * width + j[None, :]
+    live = j[None, :] < width
     beta = tl.load(Gates + k)
-    alpha = tl.load(Gates + k + 64)
+    alpha = tl.load(Gates + k + GROUPS)
     if DY is not None:
         dy = tl.load(DY + offset, live, 0.).to(tl.float32)
     else:
-        dy = tl.full((64, 32), 0., tl.float32)
+        dy = tl.full((GROUPS, padded), 0., tl.float32)
     if DQNext is not None:
         inv = tl.load(Inv + row)
         y = tl.load(Y + offset, live, 0.).to(tl.float32)
@@ -56,7 +60,7 @@ def _backward(H, U, Gates, Y, Inv, DY, DQNext, DH, DU, DZ):
     tl.store(DH + offset, dy * beta[:, None], live)
     tl.store(DU + offset, dy * alpha[:, None], live)
     tl.store(DZ + k, tl.sum(dy * h, 1) * beta * (1. - beta))
-    tl.store(DZ + k + 64, tl.sum(dy * u, 1) * alpha * (1. - .5 * alpha))
+    tl.store(DZ + k + GROUPS, tl.sum(dy * u, 1) * alpha * (1. - .5 * alpha))
 
 
 class WriteNorm(torch.autograd.Function):
@@ -70,8 +74,8 @@ class WriteNorm(torch.autograd.Function):
         q_next = torch.empty_like(y) if next_norm else None
         inv = logits.new_empty(logits.size(0)) if next_norm else None
         _write_norm[(logits.size(0),)](h, u, logits, bias, y, gates, q_next, inv,
-                                       torch.finfo(torch.float32).eps, num_warps=8)
-        gates = gates.view(*h.shape[:-1], 128)
+                                       torch.finfo(torch.float32).eps, weight.size(0) // 2, num_warps=8)
+        gates = gates.view(*h.shape[:-1], weight.size(0))
         ctx.save_for_backward(h, q, u, w, gates, y if next_norm else None, inv)
         ctx.mark_non_differentiable(gates)
         ctx.set_materialize_grads(False)
@@ -81,9 +85,9 @@ class WriteNorm(torch.autograd.Function):
     def backward(ctx, dy, _, dq_next):
         h, q, u, w, gates, y, inv = ctx.saved_tensors
         dh, du = torch.empty_like(h), torch.empty_like(u)
-        dz = gates.new_empty((gates.numel() // 128, 128))
+        dz = torch.empty_like(gates.view(-1, w.size(0)))
         _backward[(dz.size(0),)](h, u, gates, y, inv, None if dy is None else dy.contiguous(),
-                                 None if dq_next is None else dq_next.contiguous(), dh, du, dz, num_warps=8)
+                                 None if dq_next is None else dq_next.contiguous(), dh, du, dz, w.size(0) // 2, num_warps=8)
         grad = dz.to(q.dtype)
         dq = torch.mm(grad, w).view_as(q)
         dw = torch.mm(grad.t(), q.view(-1, 1536), out_dtype=torch.float32)

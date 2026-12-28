@@ -28,8 +28,8 @@ def _observe(X, Counts, Moments, Low, High, N, GROUPS: tl.constexpr, BINS: tl.co
 class GateHistograms:
     """Keep sufficient statistics on-device without retaining validation activations."""
     def __init__(self, sites, device, bins, groups=8, limit=1.):
-        if groups not in (1, 8, 16, 64):
-            raise ValueError("Expected 1, 8, 16 or 64 gates")
+        if groups not in (1, 8, 16, 32, 64):
+            raise ValueError("Expected 1, 8, 16, 32 or 64 gates")
         self.limit = limit
         self.groups = groups
         self.bins = bins

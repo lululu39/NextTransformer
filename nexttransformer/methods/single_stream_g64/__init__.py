@@ -36,17 +36,19 @@ class GroupGate(ForgetGate):
         self.bias[self.groups:].zero_()
 
     def forward(self, h, q, branch, next_norm=True):
-        if h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536 and self.groups == GROUPS:
+        if h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536 and self.groups in (32, 64):
             from .kernels import WriteNorm
             y, gates, normalized = WriteNorm.apply(h, q, branch, self.weight, self.bias, next_norm)
-            return y, gates.split(GROUPS, -1), normalized
+            return y, gates.split(self.groups, -1), normalized
         return reference_update(h, q, branch, self.weight, self.bias, next_norm)
 
 
 class DualG64(SingleStreamForgetting):
+    group_count = GROUPS
+
     def __init__(self, config):
         # The framework's tiny debug model is only 48 channels wide.
-        self.groups = math.gcd(config.width, GROUPS) if config.scale == "debug" else GROUPS
+        self.groups = math.gcd(config.width, self.group_count) if config.scale == "debug" else self.group_count
         super().__init__(config)
 
     def make_gate(self, width, block):
