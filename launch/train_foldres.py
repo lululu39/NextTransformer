@@ -1,6 +1,4 @@
 """Report elementwise folding fractions on logged updates and BPB passes."""
-from functools import partial
-
 import torch
 import torch.distributed as dist
 
@@ -9,35 +7,30 @@ from nexttransformer.runtime.files import atomic_json
 
 class FoldCounts:
     def __init__(self, model):
-        self.names, self.hooks = [], []
+        self.names, self.sites = [], []
         self.width = model.config.width
         for i, layer in enumerate(model.transformer.h, 1):
             for kind, site in (("attn", layer.attn_add), ("ffn", layer.ffn_add)):
-                self.hooks.append(site.register_forward_hook(partial(self.observe, len(self.names))))
+                self.sites.append(site)
                 self.names.append(f"{kind}_{i:02d}")
-        self.counts = torch.zeros(len(self.names), dtype=torch.int64, device=model.resid_lambdas.device)
-        self.sizes = [0] * len(self.names)
-
-    def observe(self, i, module, inputs, output):
-        if module.training and not torch.is_grad_enabled():
-            return  # Rank zero also executes a no-grad control-flow audit at step zero.
-        h, u = inputs
-        with torch.no_grad():
-            self.counts[i].add_((2 * h.abs() < 0.5 * u.abs()).sum())
-        self.sizes[i] += h.numel()
+        # Spread block atomics over independent counters, then reduce once per event.
+        self.bins = torch.zeros((len(self.sites), 256), dtype=torch.int64, device=model.resid_lambdas.device)
+        for site, bins in zip(self.sites, self.bins.unbind(), strict=True):
+            site.counts, site.elements = bins, 0
 
     def finish(self, tokens):
-        for hook in self.hooks:
-            hook.remove()
+        for site in self.sites:
+            site.counts = None
+        counts = self.bins.sum(1)
         world = dist.get_world_size() if dist.is_initialized() else 1
         n = tokens * self.width
-        if any(size * world != n for size in self.sizes):
+        if any(site.elements * world != n for site in self.sites):
             raise ValueError("Expected every hidden element exactly once per sublayer")
         if world > 1:
-            dist.all_reduce(self.counts)
+            dist.all_reduce(counts)
             if dist.get_rank() != 0:
                 return {}
-        return dict(zip(self.names, (self.counts.double() / n).tolist(), strict=True))
+        return dict(zip(self.names, (counts.double() / n).tolist(), strict=True))
 
 
 def install(trainer):

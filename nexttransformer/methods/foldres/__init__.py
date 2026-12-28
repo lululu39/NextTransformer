@@ -7,7 +7,22 @@ from nexttransformer.models.lm import ReferenceLM
 
 
 class Fold(nn.Module):
+    counts = None
+    elements = 0
+
     def forward(self, h, u):
+        grad = torch.is_grad_enabled()
+        # Exclude rank zero's extra no-grad training audit from the observed batch.
+        counts = self.counts if grad or not self.training else None
+        if counts is not None:
+            self.elements += h.numel()
+        if (h.is_cuda and h.dtype == u.dtype == torch.bfloat16 and h.shape == u.shape
+                and h.is_contiguous() and u.is_contiguous() and h.numel()):
+            from .kernels import FusedFold
+            return FusedFold.apply(h, u, counts, grad and (h.requires_grad or u.requires_grad))
+        if counts is not None:
+            with torch.no_grad():
+                counts[0].add_((2 * h.abs() < 0.5 * u.abs()).sum())
         # Real abs with the same zero subgradient, using ops in the FLOP ledger.
         b = 0.5 * (u * u.sign())
         return h + u - torch.clamp(2 * h, min=-b, max=b)

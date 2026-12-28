@@ -39,4 +39,30 @@ def test_strict_fraction():
         block.attn_add(h, torch.full_like(h, 4.))
         block.ffn_add(h, torch.zeros_like(h))
     assert counts.finish(2) == {"attn_01": .25, "ffn_01": 0.}
-    assert not block.attn_add._forward_hooks and not block.ffn_add._forward_hooks
+    assert block.attn_add.counts is None and block.ffn_add.counts is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton requires CUDA")
+def test_fused_fold():
+    check_fold("cuda", torch.bfloat16)
+    # A partial final quartet exercises both packing and zero padding in the count.
+    h, u, grad = torch.randn(3, 4099, device="cuda", dtype=torch.bfloat16)
+    h[::5] = .25 * u[::5]
+    u[::7] = 0
+    h.requires_grad_()
+    u.requires_grad_()
+    site = Fold()
+    site.counts = torch.zeros(256, device=h.device, dtype=torch.int64)
+    pred = site(h, u)
+    b = .5 * u.abs()
+    expected = h + u - torch.clamp(2 * h, min=-b, max=b)
+    assert torch.equal(pred, expected)
+    for a, ref in zip(*(torch.autograd.grad(y, (h, u), grad) for y in (pred, expected)), strict=True):
+        assert torch.equal(a, ref)
+    n = (2 * h.abs() < b).sum()
+    assert site.counts.sum() == n
+    with torch.no_grad():
+        assert torch.equal(site(h, u), expected)
+        assert site.counts.sum() == n
+        assert torch.equal(site.eval()(h, u), expected)
+        assert site.counts.sum() == 2 * n
