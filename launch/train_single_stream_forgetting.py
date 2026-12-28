@@ -103,6 +103,18 @@ def install(trainer):
 
     def measured(model, *args, **kwargs):
         method = model.config.method
+        if method == "simplehc_alpha" and kwargs.get("split", "val") == "val":
+            from launch.alternating_g16_stats import GateHistograms
+            steps = [step for group in model.residual_maps for step in group.steps]
+            hist = GateHistograms(len(steps), kwargs["device"], BINS, groups=1, limit=2.)
+            hooks = [step.register_forward_hook(partial(hist.capture, i)) for i, step in enumerate(steps)]
+            try:
+                result = evaluate(model, *args, **kwargs)
+            finally:
+                for hook in hooks:
+                    hook.remove()
+            pending["alpha"] = hist.finish(result["input_tokens"], kwargs["world"])
+            return result
         if method in ("velres_simple_g16", "velres_simple_g16_alpha") and kwargs.get("split", "val") == "val":
             return _measure_velocity(model, evaluate, pending, *args, **kwargs)
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":

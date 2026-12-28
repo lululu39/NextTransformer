@@ -1,0 +1,17 @@
+{
+  "name": "simplehc_alpha",
+  "family": "residual",
+  "title": "Two-stream SimpleHC with a token-dependent branch step",
+  "options": {
+    "streams": 2,
+    "group": 4,
+    "init_std": 0.006,
+    "alpha_init": 0.01
+  },
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
