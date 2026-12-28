@@ -1,0 +1,12 @@
+{
+  "name": "single_stream_g16_dual_alpha05",
+  "title": "Single-stream Dual G16 (initial write 0.05)",
+  "family": "residual",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
