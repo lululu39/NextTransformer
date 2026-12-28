@@ -1,0 +1,12 @@
+{
+  "name": "single_stream_g16_uniform",
+  "title": "Single-stream G16 Forgetting Residual (uniform 0.99)",
+  "family": "residual",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

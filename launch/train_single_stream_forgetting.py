@@ -39,7 +39,7 @@ def install(trainer):
 
     def measured(model, *args, **kwargs):
         method = model.config.method
-        grouped = method in ("alternating_g16", "single_stream_g16")
+        grouped = method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
         scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
         if not (scalar or grouped) or kwargs.get("split", "val") != "val":
             return evaluate(model, *args, **kwargs)

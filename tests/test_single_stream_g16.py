@@ -56,3 +56,22 @@ def test_update(cuda):
     for error, cosine in compare_update(257, cuda):
         assert error < (.01 if cuda else 1e-10)
         assert cosine > (.9999 if cuda else 1 - 1e-10)
+
+
+def test_uniform_gate():
+    from nexttransformer.methods.single_stream_g16_uniform import UniformGate
+
+    gate = UniformGate(1536, 0)
+    assert gate.weight.shape == (16, 1536) and not gate.weight.count_nonzero()
+    h = torch.ones(2, 1536, requires_grad=True)
+    q = torch.zeros_like(h)
+    y, beta = gate(h, q, torch.zeros_like(h))
+    torch.testing.assert_close(beta, torch.full((2, 16), .99))
+    torch.testing.assert_close(y, .99 * h)
+    torch.testing.assert_close(torch.autograd.grad(y.sum(), h)[0], .99 * torch.ones_like(h))
+    with torch.no_grad():
+        gate.weight[0, -1] = 1
+    q[1, -1] = 1
+    _, beta = gate(h, q, torch.zeros_like(h))
+    assert beta[1, 0] > beta[0, 0]
+    assert torch.equal(beta[1, 1:], beta[0, 1:])
