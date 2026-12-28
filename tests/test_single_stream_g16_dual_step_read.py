@@ -1,0 +1,89 @@
+"""Check the shared 49-row projection and the unnormalized grouped read."""
+import pytest
+import torch
+from torch.nn import functional as F
+
+from nexttransformer.methods.single_stream_g16_dual_step_read import ReadStepGate
+from nexttransformer.models.backbone import norm
+
+
+def oracle(x, w, b, s):
+    z = F.linear(x, w)
+    beta, eta, mu, a = z.split((16, 16, 16, 1), -1)
+    beta = (beta + b[:16]).sigmoid()
+    eta = 2 * (eta + b[16:32]).sigmoid()
+    mu = 2 * (mu + b[32:48]).sigmoid()
+    alpha = 2 * (s * a + b[48]).sigmoid()
+    return beta, eta, mu, alpha
+
+
+def test_sources_and_full_width_norm():
+    torch.manual_seed(42)
+    site = ReadStepGate(96, 0).double()
+    assert site.weight.shape == (49, 96) and not site.weight.count_nonzero()
+    h = torch.randn(2, 13, 96, dtype=torch.float64)
+    x = norm(h)
+    q, gates = site(x)
+    assert torch.equal(q, x)
+    for v, expected in zip(gates.split((16, 16, 16, 1), -1), (.99, 1., 1., .05), strict=True):
+        torch.testing.assert_close(v, torch.full_like(v, expected))
+    with torch.no_grad():
+        site.weight.normal_(std=.2)
+        site.bias[32:48].fill_(-1.)
+    seen = []
+    output = site.apply_branch(h, lambda t: seen.append(t) or t.square())
+    beta, eta, mu, alpha = oracle(x, site.weight, site.bias, site.scale)
+    query = mu.repeat_interleave(6, -1) * x
+    torch.testing.assert_close(seen[0], query)
+    assert not torch.allclose(seen[0], norm(query))
+    expected = beta.repeat_interleave(6, -1) * h + eta.repeat_interleave(6, -1) * alpha * query.square()
+    torch.testing.assert_close(output, expected)
+
+
+def cuda_errors(rows, init):
+    from nexttransformer.methods.single_stream_g16_dual_step_read.kernels import Write
+    torch.manual_seed(947 + torch.cuda.current_device())
+    site = ReadStepGate(1536, 0).cuda()
+    h, x, branch = torch.randn(3, rows, 1536, device="cuda", dtype=torch.bfloat16)
+    with torch.no_grad():
+        if not init:
+            site.weight.normal_(std=.015)
+            site.weight[48].normal_(std=.3)
+            site.bias.uniform_(-.5, .5)
+            site.scale.fill_(.04)
+    inputs = h.requires_grad_(), x.requires_grad_(), branch.requires_grad_(), *site.parameters()
+    gold = [v.detach().double().requires_grad_() for v in inputs]
+    h0, x0, f, w, b, s = gold
+    beta, eta, mu, alpha = oracle(x0, w, b, s)
+    ref = torch.cat((beta, eta, mu, alpha), -1)
+    query = mu.repeat_interleave(96, -1) * x0
+    y0 = beta.repeat_interleave(96, -1) * h0 + eta.repeat_interleave(96, -1) * alpha * f
+    q, gates = site(x)
+    if init:
+        assert torch.equal(q, x)
+    y = Write.apply(h, branch, gates)
+    seeds = torch.randn_like(q), torch.randn_like(y)
+    grad = torch.autograd.grad((q, y), inputs, seeds)
+    target = torch.autograd.grad((query, y0), gold, tuple(v.double() for v in seeds))
+    stats = {}
+    names = ("q", "gates", "y", "h", "x", "branch", "w", "b", "scale")
+    pairs = list(zip(names, (q, gates, y, *grad), (query, ref, y0, *target), strict=True))
+    for i, family in enumerate(("beta", "eta", "mu", "alpha")):
+        for k in (-3, -2):
+            subset = slice(16 * i, 16 * (i + 1))
+            pairs.append((f"{family}_{names[k]}", grad[k][subset], target[k][subset]))
+    for key, actual, expected in pairs:
+        p, r = actual.double().flatten(), expected.double().flatten()
+        if not r.count_nonzero():
+            assert not p.count_nonzero()
+            continue
+        err, cos = ((p - r).norm() / r.norm()).item(), F.cosine_similarity(p, r, dim=0).item()
+        assert err < .01 and cos > .9999, (key, err, cos)
+        stats[key] = err, cos
+    return stats
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+@pytest.mark.parametrize("init", [True, False])
+def test_read_backward(init):
+    cuda_errors(257, init)

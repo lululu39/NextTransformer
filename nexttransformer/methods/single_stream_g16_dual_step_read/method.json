@@ -1,0 +1,12 @@
+{
+  "name": "single_stream_g16_dual_step_read",
+  "title": "Dual G16 with a scalar step and grouped read on normalized inputs",
+  "family": "residual",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

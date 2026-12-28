@@ -7,6 +7,7 @@ import torch.distributed as dist
 from nexttransformer.runtime.files import atomic_json
 
 BINS = 1000
+DUAL_STEP = ("single_stream_g16_dual_step", "single_stream_g16_dual_step_read")
 
 
 def summarize(values, world):
@@ -120,7 +121,8 @@ def install(trainer):
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         velocity = method == "velres_dual_g16"
-        extra_step = method == "single_stream_g16_dual_step"
+        grouped_read = method == "single_stream_g16_dual_step_read"
+        extra_step = method in DUAL_STEP
         has_alpha = velocity or extra_step or method in ("single_stream_g16_alpha", "single_stream_g16_dual", "single_stream_g16_dual_alpha05",
                                            "single_stream_g32", "single_stream_g64")
         grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
@@ -140,12 +142,18 @@ def install(trainer):
                 alpha_limit = 1. if velocity else 2.
                 writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=write_groups, limit=alpha_limit)
 
+                if grouped_read:
+                    reads = GateHistograms(len(sites), kwargs["device"], BINS, groups=16, limit=2.)
                 if extra_step:
                     steps = GateHistograms(len(sites), kwargs["device"], BINS, groups=1, limit=2.)
 
                 def capture(i, module, inputs, outputs):
                     if extra_step:
-                        beta, write, alpha = outputs[1]
+                        if grouped_read:
+                            beta, write, mu, alpha = outputs[1].split((16, 16, 16, 1), -1)
+                            reads.observe(i, mu.contiguous())
+                        else:
+                            beta, write, alpha = outputs[1]
                         steps.observe(i, alpha.contiguous())
                     else:
                         beta, write = outputs[1][..., 3:].chunk(2, -1) if velocity else outputs[1]
@@ -169,6 +177,8 @@ def install(trainer):
         finally:
             for hook in hooks:
                 hook.remove()
+        if grouped_read:
+            pending["mu"] = reads.finish(tokens, world)
         if grouped:
             pending["beta"] = hist.finish(tokens, world)
             if extra_step:
@@ -189,9 +199,12 @@ def install(trainer):
                 data = {}
                 for kind, records in pending.items():
                     two = (kind == "alpha" and self.model_config.method != "velres_dual_g16"
-                           or kind == "eta" and self.model_config.method == "single_stream_g16_dual_step")
+                           or kind == "eta" and self.model_config.method in DUAL_STEP)
                     limit = 2. if two else 1.
-                    lower, limit = (-2., 2.) if kind == "mu" else (0., limit)
+                    lower = 0.
+                    if kind == "mu":
+                        lower = 0. if self.model_config.method == "single_stream_g16_dual_step_read" else -2.
+                        limit = 2.
                     path = self.path.parent / kind / f"step_{step:08d}.json"
                     atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
                                            interval=[lower, limit], sites=records))
