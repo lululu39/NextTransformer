@@ -1,4 +1,4 @@
-"""Collect per-sublayer retention during the scheduled BPB passes only."""
+"""Collect per-sublayer gate distributions during the scheduled BPB passes only."""
 from functools import partial
 
 import torch
@@ -39,7 +39,8 @@ def install(trainer):
 
     def measured(model, *args, **kwargs):
         method = model.config.method
-        grouped = method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
+        has_alpha = method == "single_stream_g16_alpha"
+        grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
         scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
         if not (scalar or grouped) or kwargs.get("split", "val") != "val":
             return evaluate(model, *args, **kwargs)
@@ -47,8 +48,16 @@ def install(trainer):
         sites = model.residual_maps
         if grouped:
             from launch.alternating_g16_stats import GateHistograms
-            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=sites[0].bias.numel())
-            capture = hist.capture
+            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=8 if method == "alternating_g16" else 16)
+            if has_alpha:
+                writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=1, limit=2.)
+
+                def capture(i, module, inputs, outputs):
+                    beta, alpha = outputs[1]
+                    hist.observe(i, beta)
+                    writes.observe(i, alpha)
+            else:
+                capture = hist.capture
         else:
             values = torch.empty(len(sites), tokens // world, device=kwargs["device"], dtype=torch.float32)
             offsets = [0] * len(sites)
@@ -66,30 +75,36 @@ def install(trainer):
             for hook in hooks:
                 hook.remove()
         if grouped:
-            pending.update(hist.finish(tokens, world))
+            pending["beta"] = hist.finish(tokens, world)
+            if has_alpha:
+                pending["alpha"] = writes.finish(tokens, world)
         else:
             if any(count * world != tokens for count in offsets):
                 raise ValueError("Expected one gate per sublayer per validation token")
-            pending.update(summarize(values, world))
+            pending["beta"] = summarize(values, world)
         return result
 
     class RetentionTracker(trainer.ReferenceTracker):
         def log(self, event):
             if pending and event["event"] == "validation":
                 step = event["step"]
-                path = self.path.parent / "beta" / f"step_{step:08d}.json"
-                atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
-                                       interval=[0., 1.], sites=pending))
-                if self.run is not None:
+                data = {}
+                for kind, records in pending.items():
+                    limit = 2. if kind == "alpha" else 1.
+                    path = self.path.parent / kind / f"step_{step:08d}.json"
+                    atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
+                                           interval=[0., limit], sites=records))
+                    if self.run is None:
+                        continue
                     import numpy as np
                     import wandb
                     # W&B supports at most 512 bins. Keep 1,000 bins locally.
-                    edges = np.linspace(0., 1., BINS // 2 + 1)
-                    data = {}
-                    for name, record in pending.items():
+                    edges = np.linspace(0., limit, BINS // 2 + 1)
+                    for name, record in records.items():
                         bins = np.asarray(record["counts"]).reshape(-1, 2).sum(1)
-                        data[f"beta/{name}"] = wandb.Histogram(np_histogram=(bins, edges))
-                        data[f"beta_mean/{name}"] = record["mean"]
+                        data[f"{kind}/{name}"] = wandb.Histogram(np_histogram=(bins, edges))
+                        data[f"{kind}_mean/{name}"] = record["mean"]
+                if data:
                     self.run.log(data, commit=False)
                 pending.clear()
             super().log(event)
