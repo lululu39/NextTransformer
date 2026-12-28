@@ -39,7 +39,7 @@ def install(trainer):
 
     def measured(model, *args, **kwargs):
         method = model.config.method
-        has_alpha = method == "single_stream_g16_alpha"
+        has_alpha = method in ("single_stream_g16_alpha", "single_stream_g16_dual")
         grouped = has_alpha or method in ("alternating_g16", "single_stream_g16", "single_stream_g16_uniform")
         scalar = method in ("single_stream_forgetting", "single_stream_forgetting_ste")
         if not (scalar or grouped) or kwargs.get("split", "val") != "val":
@@ -50,12 +50,13 @@ def install(trainer):
             from launch.alternating_g16_stats import GateHistograms
             hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=8 if method == "alternating_g16" else 16)
             if has_alpha:
-                writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=1, limit=2.)
+                write_groups = 16 if method == "single_stream_g16_dual" else 1
+                writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=write_groups, limit=2.)
 
                 def capture(i, module, inputs, outputs):
                     beta, alpha = outputs[1]
-                    hist.observe(i, beta)
-                    writes.observe(i, alpha)
+                    hist.observe(i, beta.contiguous())
+                    writes.observe(i, alpha.contiguous())
             else:
                 capture = hist.capture
         else:
