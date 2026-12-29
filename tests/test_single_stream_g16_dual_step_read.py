@@ -20,6 +20,7 @@ def oracle(x, w, b, s):
 def test_sources_and_full_width_norm():
     torch.manual_seed(42)
     site = ReadStepGate(96, 0).double()
+    assert site.direct_bf16 and site.fuse_boundaries and not site.tensor_cores
     assert site.weight.shape == (49, 96) and not site.weight.count_nonzero()
     h = torch.randn(2, 13, 96, dtype=torch.float64)
     x = norm(h)
@@ -44,6 +45,7 @@ def cuda_errors(rows, init, tensor_cores=False):
     from nexttransformer.methods.single_stream_g16_dual_step_read.kernels import Write
     torch.manual_seed(947 + torch.cuda.current_device())
     site = ReadStepGate(1536, 0).cuda()
+    site.direct_bf16 = site.fuse_boundaries = False
     site.tensor_cores = tensor_cores
     h, x, branch = torch.randn(3, rows, 1536, device="cuda", dtype=torch.bfloat16)
     with torch.no_grad():
@@ -94,7 +96,7 @@ def test_read_backward(init, tensor_cores):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
-@pytest.mark.parametrize("tensor_cores", [False, True])
+@pytest.mark.parametrize("tensor_cores", [None, False, True])
 def test_write_norm_replay(tensor_cores):
     """Fusing a boundary and reconstructing the read must preserve both adjoints."""
     from nexttransformer.methods.single_stream_g16_dual_step_read.kernels import Write
@@ -104,7 +106,9 @@ def test_write_norm_replay(tensor_cores):
     h, f = torch.randn(2, 1, 257, 1536, device="cuda", dtype=torch.bfloat16)
     c = torch.rand(1, 257, 49, device="cuda")
     gate = ReadStepGate(1536, 0).cuda()
-    gate.tensor_cores = tensor_cores
+    if tensor_cores is not None:
+        gate.direct_bf16 = gate.fuse_boundaries = False
+        gate.tensor_cores = tensor_cores
     with torch.no_grad():
         gate.weight.normal_(std=.02)
         gate.bias.normal_(std=.25)
@@ -154,7 +158,7 @@ def test_bf16_boundary(rows):
 
     torch.manual_seed(134 + torch.cuda.current_device())
     site = ReadStepGate(1536, 0).cuda()
-    site.direct_bf16 = True
+    assert site.direct_bf16 and site.fuse_boundaries
     with torch.no_grad():
         site.weight.normal_(std=.015)
         site.bias.normal_(std=.25)

@@ -62,8 +62,8 @@ class ReadStepGate(nn.Module):
         self.bias = nn.Parameter(torch.empty(ROWS))
         self.scale = nn.Parameter(torch.empty(1))
         self.tensor_cores = False
-        self.direct_bf16 = False
-        self.fuse_boundaries = False
+        self.direct_bf16 = True
+        self.fuse_boundaries = True
         self.reset_parameters()
 
     @torch.no_grad()
@@ -119,13 +119,13 @@ class ReadStepG16(DualG16Step):
     make_gate = ReadStepGate
 
     def use_tensor_core_gates(self, enabled=True):
-        """Opt into tensor-core accumulation of the 49-row map. Checkpoint keys stay unchanged."""
+        """Select compensated tensor-core gates or, when disabled, IEEE FP32 gates."""
         for site in self.residual_maps:
             site.tensor_cores = enabled
             site.direct_bf16 = site.fuse_boundaries = False
 
     def use_bf16_gates(self, *, fuse_boundaries=True):
-        """Opt into one BF16 product per gate dot, with optional Hopper boundary fusion."""
+        """Restore the default direct BF16 gates, optionally disabling Hopper boundary fusion."""
         for site in self.residual_maps:
             site.tensor_cores = False
             site.direct_bf16 = True

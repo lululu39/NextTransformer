@@ -1,5 +1,8 @@
 # Single-stream G16 read and write kernels
 
+This report uses the defaults at revision `86ff4e8`. New runs use the
+[fused direct BF16 path](2026-12-29-g16-boundary.md).
+
 [Implementation](../../nexttransformer/methods/single_stream_g16_dual_step_read/) ·
 [Tests](../../tests/test_single_stream_g16_dual_step_read.py) ·
 [Measured steps and parity summary](artifacts/g16-read-kernel-comparison-20261229.json)
