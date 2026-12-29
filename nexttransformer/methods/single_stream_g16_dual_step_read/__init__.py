@@ -1,5 +1,6 @@
 """One full-width projection for four independent gates in a single stream."""
 import math
+from typing import NamedTuple
 
 import torch
 from torch import nn
@@ -43,6 +44,13 @@ def ffn(config, layer):
     return ReadMLP(config)
 
 
+class _PendingWrite(NamedTuple):
+    """Delay only the residual addition until the next site's projection is available."""
+    h: torch.Tensor
+    branch: torch.Tensor
+    gates: torch.Tensor
+
+
 class ReadStepGate(nn.Module):
     """Rows 0:16 beta, 16:32 eta, 32:48 mu, 48 scalar alpha."""
 
@@ -54,6 +62,8 @@ class ReadStepGate(nn.Module):
         self.bias = nn.Parameter(torch.empty(ROWS))
         self.scale = nn.Parameter(torch.empty(1))
         self.tensor_cores = False
+        self.direct_bf16 = False
+        self.fuse_boundaries = False
         self.reset_parameters()
 
     @torch.no_grad()
@@ -65,28 +75,42 @@ class ReadStepGate(nn.Module):
         self.scale.fill_(.01)
 
     def forward(self, x, h=None, inv=None):
+        if isinstance(x, _PendingWrite):
+            from .kernels import Boundary
+            return Boundary.apply(*x, self.weight, self.bias, self.scale)
         if x.is_cuda and x.dtype == torch.bfloat16 and x.size(-1) == 1536:
             from .kernels import ProjectRead
-            return ProjectRead.apply(x, self.weight, self.bias, self.scale, h, inv, self.tensor_cores)
+            return ProjectRead.apply(x, self.weight, self.bias, self.scale, h, inv,
+                                     self.tensor_cores, self.direct_bf16)
         return reference_read(x, self.weight, self.bias, self.scale)
 
     def apply_branch(self, h, branch, *args, prepare_next=False):
-        if isinstance(h, tuple):
+        if isinstance(h, _PendingWrite):
+            q, gates, h, inv = self(h)
+            source = h
+        elif isinstance(h, tuple):
             h, x, inv = h
             q, gates = self(x, h, inv)
+            source = h
         else:
             inv = None
-            x = norm(h)
-            q, gates = self(x)
+            source = norm(h)
+            q, gates = self(source)
         if (self.training and torch.is_grad_enabled() and h.is_cuda
                 and h.dtype == torch.bfloat16 and h.size(-1) == 1536):
             from .replay import replay_input
-            with replay_input(q, h if inv is not None else x, inv, gates):
+            with replay_input(q, source, inv, gates):
                 out = branch(q, *args)
         else:
             out = branch(q, *args)
         if h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
-            from .kernels import Write
+            from .kernels import BOUNDARY_ROWS, Write
+            if prepare_next and self.fuse_boundaries:
+                n = h.numel() // 1536
+                if (n in BOUNDARY_ROWS and self.weight.dtype == torch.float32
+                        and out.dtype == h.dtype and torch.cuda.get_device_capability(h.device) == (9, 0)
+                        and h.data_ptr() % 8 == out.data_ptr() % 8 == 0):
+                    return _PendingWrite(h.contiguous(), out.contiguous(), gates)
             return Write.apply(h, out, gates, True) if prepare_next else Write.apply(h, out, gates)
         return reference_write(h, out, gates)
 
@@ -98,6 +122,14 @@ class ReadStepG16(DualG16Step):
         """Opt into tensor-core accumulation of the 49-row map. Checkpoint keys stay unchanged."""
         for site in self.residual_maps:
             site.tensor_cores = enabled
+            site.direct_bf16 = site.fuse_boundaries = False
+
+    def use_bf16_gates(self, *, fuse_boundaries=True):
+        """Opt into one BF16 product per gate dot, with optional Hopper boundary fusion."""
+        for site in self.residual_maps:
+            site.tensor_cores = False
+            site.direct_bf16 = True
+            site.fuse_boundaries = fuse_boundaries
 
     def _ordinary_hidden(self, idx):
         h = self._embed_reference(idx)

@@ -143,3 +143,37 @@ def test_squared_projection():
     assert torch.equal(y, ref)
     for a, b in zip(torch.autograd.grad(y, (x, w), dy), torch.autograd.grad(ref, (x, w), dy), strict=True):
         assert torch.equal(a, b)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0),
+                    reason="Hopper boundary")
+@pytest.mark.parametrize("rows", [1024, 2048, 4096, 8192, 16384])
+def test_bf16_boundary(rows):
+    """Compare the same direct BF16 products with and without cross-sublayer fusion."""
+    from nexttransformer.methods.single_stream_g16_dual_step_read.kernels import Boundary, Write
+
+    torch.manual_seed(134 + torch.cuda.current_device())
+    site = ReadStepGate(1536, 0).cuda()
+    site.direct_bf16 = True
+    with torch.no_grad():
+        site.weight.normal_(std=.015)
+        site.bias.normal_(std=.25)
+    h, f = torch.randn(2, 1, rows, 1536, device="cuda", dtype=torch.bfloat16)
+    prev = torch.rand(1, rows, 49, device="cuda")
+    args = (h.requires_grad_(), f.requires_grad_(), prev.requires_grad_(), *site.parameters())
+    seeds = torch.randn_like(h), torch.randn_like(prev), torch.randn_like(h)
+    y, x, inv = Write.apply(h, f, prev, True)
+    q, gates = site(x, y, inv)
+    grad = torch.autograd.grad((q, gates, y), args, seeds)
+    fused = Boundary.apply(*args)
+    for actual, expected in zip(fused, (q, gates, y, inv), strict=True):
+        assert torch.equal(actual, expected)
+    joint = torch.autograd.grad(fused[:3], args, seeds)
+    for actual, expected in zip(joint[:3], grad[:3], strict=True):
+        assert torch.equal(actual, expected)
+    # FP32 parameter reductions use a different summation tree. For the
+    # scalar scale gradient, normalize by the magnitude of its dot product.
+    for actual, expected in zip(joint[3:5], grad[3:5], strict=True):
+        assert (actual - expected).norm() <= 2e-6 * expected.norm()
+    magnitude = (grad[3][48] * site.weight[48]).abs().sum() / site.scale.abs()
+    assert (joint[-1] - grad[-1]).abs() <= 2e-6 * magnitude
