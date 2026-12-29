@@ -40,10 +40,11 @@ def test_sources_and_full_width_norm():
     torch.testing.assert_close(output, expected)
 
 
-def cuda_errors(rows, init):
+def cuda_errors(rows, init, tensor_cores=False):
     from nexttransformer.methods.single_stream_g16_dual_step_read.kernels import Write
     torch.manual_seed(947 + torch.cuda.current_device())
     site = ReadStepGate(1536, 0).cuda()
+    site.tensor_cores = tensor_cores
     h, x, branch = torch.randn(3, rows, 1536, device="cuda", dtype=torch.bfloat16)
     with torch.no_grad():
         if not init:
@@ -79,11 +80,66 @@ def cuda_errors(rows, init):
             continue
         err, cos = ((p - r).norm() / r.norm()).item(), F.cosine_similarity(p, r, dim=0).item()
         assert err < .01 and cos > .9999, (key, err, cos)
+        if key == "gates":
+            assert err < 1.e-6
         stats[key] = err, cos
     return stats
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
 @pytest.mark.parametrize("init", [True, False])
-def test_read_backward(init):
-    cuda_errors(257, init)
+@pytest.mark.parametrize("tensor_cores", [False, True])
+def test_read_backward(init, tensor_cores):
+    cuda_errors(257, init, tensor_cores)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+@pytest.mark.parametrize("tensor_cores", [False, True])
+def test_write_norm_replay(tensor_cores):
+    """Fusing a boundary and reconstructing the read must preserve both adjoints."""
+    from nexttransformer.methods.single_stream_g16_dual_step_read.kernels import Write
+    from nexttransformer.methods.single_stream_g16_dual_step_read.replay import _BranchInput
+
+    torch.manual_seed(803)
+    h, f = torch.randn(2, 1, 257, 1536, device="cuda", dtype=torch.bfloat16)
+    c = torch.rand(1, 257, 49, device="cuda")
+    gate = ReadStepGate(1536, 0).cuda()
+    gate.tensor_cores = tensor_cores
+    with torch.no_grad():
+        gate.weight.normal_(std=.02)
+        gate.bias.normal_(std=.25)
+    args = h.requires_grad_(), f.requires_grad_(), c.requires_grad_(), *gate.parameters()
+    seeds = torch.randn_like(h), torch.randn_like(h), torch.randn_like(c)
+
+    def evaluate(fused):
+        if fused:
+            y, x, inv = Write.apply(h, f, c, True)
+            q, gates = gate(x, y, inv)
+            storage = _BranchInput(q, y, inv, gates)
+            for view in (q.reshape(-1, 1536), q[..., :12]):
+                packed = storage.pack(view)
+                assert not isinstance(packed, torch.Tensor)
+                assert torch.equal(storage.unpack(packed), view)
+        else:
+            y = Write.apply(h, f, c)
+            x = norm(y)
+            q, gates = gate(x)
+        return y, x, q, gates, *torch.autograd.grad((y, q, gates), args, seeds)
+
+    for a, b in zip(evaluate(True), evaluate(False), strict=True):
+        assert a.isfinite().all() and torch.equal(a, b)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+def test_squared_projection():
+    from nexttransformer.methods.single_stream_g16_dual_step_read.replay import SquaredProjection
+
+    torch.manual_seed(51)
+    x = torch.randn(2, 128, 6144, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    w = torch.randn(1536, 6144, device="cuda", requires_grad=True)
+    y = SquaredProjection.apply(x, w)
+    dy = torch.randn_like(y)
+    ref = F.linear(F.relu(x).square(), w.bfloat16())
+    assert torch.equal(y, ref)
+    for a, b in zip(torch.autograd.grad(y, (x, w), dy), torch.autograd.grad(ref, (x, w), dy), strict=True):
+        assert torch.equal(a, b)
