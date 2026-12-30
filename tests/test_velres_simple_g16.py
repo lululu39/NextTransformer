@@ -26,7 +26,7 @@ def test_zero_init_and_last_write():
     assert not site.token_weight.count_nonzero()
 
 
-def oracle(h, v, u, prev, w, b, scales):
+def oracle(h, v, u, prev, w, b, scales, a=None):
     def unit(x, eps=0.):
         return x * (x.square().mean(-1, True) + eps).clamp_min(1.e-12).rsqrt()
 
@@ -35,7 +35,17 @@ def oracle(h, v, u, prev, w, b, scales):
             u = prev[..., 48:] * u
         h = (h + u).bfloat16().double()
         beta, eta = prev[..., 16:48].chunk(2, -1)
-        v = (beta.repeat_interleave(96, -1) * v + eta.repeat_interleave(96, -1) * u).bfloat16().double()
+        kept = beta.repeat_interleave(96, -1) * v
+        if a is not None:
+            skew = a - a.T
+            eye = torch.eye(16, device=a.device, dtype=a.dtype)
+            q = torch.linalg.solve(eye - skew, eye + skew)
+            # BF16 operands with FP32 adjoints, matching the tensor-core correction.
+            def round_bf16(x):
+                return x + (x.bfloat16().double() - x).detach()
+            diff = round_bf16(q - eye) @ round_bf16(kept.view(-1, 16, 96))
+            kept = kept + diff.flatten(1)
+        v = (kept + eta.repeat_interleave(96, -1) * u).bfloat16().double()
     z = F.linear(unit(h, 1.e-6), w) * scales.repeat_interleave(16)[:w.size(0)] + b
     mu = 2 * (.5 * z[..., :16]).tanh()
     gates = torch.cat((mu, z[..., 16:48].sigmoid()), -1)
@@ -45,7 +55,7 @@ def oracle(h, v, u, prev, w, b, scales):
     return h.bfloat16(), v.bfloat16(), q.bfloat16(), gates
 
 
-def cuda_errors(rows, kind, scalar_step=False):
+def cuda_errors(rows, kind, scalar_step=False, rotation=False):
     from nexttransformer.methods.velres_simple_g16.kernels import Boundary
     torch.manual_seed(437 + torch.cuda.current_device())
     h, v, u = torch.randn(3, rows, 1536, device="cuda", dtype=torch.bfloat16)
@@ -65,9 +75,26 @@ def cuda_errors(rows, kind, scalar_step=False):
     b = torch.randn(k, device="cuda")
     scales = torch.tensor([.027, -.018, .031, .013], device="cuda")[:(k + 15)//16]
     inputs = [a.requires_grad_() if a is not None else None for a in (h, v, u, prev, w, b, scales)]
+    original = Boundary.apply(*inputs)
+    if rotation:
+        from nexttransformer.methods.velres_simple_g16_alpha_orthogonal import VelocityMaps
+        maps = VelocityMaps([GroupedSite(96), GroupedSite(96, readout=True)]).cuda()
+        assert not maps.A.count_nonzero()
+        identity = Boundary.apply(*inputs, maps.deltas()[0])
+        for lhs, rhs in zip(original, identity, strict=True):
+            assert torch.equal(lhs, rhs)
+        with torch.no_grad():
+            maps.A.normal_(std=.04)
+        inputs.append(maps.A)
     ref = [a.detach().double().requires_grad_() if a is not None else None for a in inputs]
-    expected = oracle(*ref)
-    actual = Boundary.apply(*inputs)
+    if rotation:
+        expected = oracle(*ref[:-1], ref[-1][0])
+        actual = Boundary.apply(*inputs[:-1], maps.deltas()[0])
+        assert torch.equal(original[0], actual[0])
+        assert not torch.equal(original[1], actual[1])
+    else:
+        expected = oracle(*ref)
+        actual = original
     seeds = [torch.randn_like(t) for t in actual]
     # The LM head consumes only q. The two returned states have no direct gradient there.
     outputs = (2,) if kind == "head" else (0, 1, 2, 3)
@@ -76,7 +103,14 @@ def cuda_errors(rows, kind, scalar_step=False):
         return torch.autograd.grad([ys[i] for i in outputs], [x for x in args if x is not None],
                                    [seeds[i].to(ys[i]) for i in outputs])
 
-    names = [n for n, a in zip(("h", "v", "u", "prior", "weight", "bias", "scales"), inputs) if a is not None]
+    if rotation:
+        for i, (lhs, rhs) in enumerate(zip(grad(original, inputs[:-1]), grad(identity, inputs[:-1]), strict=True)):
+            # The one-warp beta reduction may reorder FP32 sums.
+            if i == 3:
+                assert (lhs - rhs).norm() <= 1.e-6 * rhs.norm()
+            else:
+                assert torch.equal(lhs, rhs)
+    names = [n for n, a in zip(("h", "v", "u", "prior", "weight", "bias", "scales", "A"), inputs) if a is not None]
     stats = {}
     for name, a, b0 in zip(["position", "velocity", "query", "controls", *names],
                            (*actual, *grad(actual, inputs)), (*expected, *grad(expected, ref)), strict=True):
@@ -116,3 +150,9 @@ def test_shared_step():
     _, changed = site(h, v)
     assert torch.equal(gates[:, :48], changed[:, :48])
     assert changed[:, 48].std() > 0.
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+@pytest.mark.parametrize("kind", ["middle", "head"])
+def test_rotated_velocity(kind):
+    cuda_errors(257, kind, scalar_step=True, rotation=True)

@@ -39,11 +39,14 @@ def reference_read(h, v, weight, bias, scales):
     return unit(unit(x) + grouped_product(mu, soft)).to(h.dtype), gates
 
 
-def reference_write(h, v, u, gates):
+def reference_write(h, v, u, gates, delta=None):
     beta, eta = gates[..., 16:48].chunk(2, -1)
     if gates.size(-1) == 49:
         u = u * gates[..., 48:]
-    velocity = grouped_product(beta, v) + grouped_product(eta, u)
+    kept = grouped_product(beta, v)
+    if delta is not None:
+        kept = kept + (delta @ kept.unflatten(-1, (GROUPS, -1))).flatten(-2)
+    velocity = kept + grouped_product(eta, u)
     return (h + u).to(h.dtype), velocity.to(v.dtype)
 
 
@@ -87,12 +90,15 @@ class GroupedSite(nn.Module):
         return (q, gates, h, v) if for_write else (q, gates)
 
     def write(self, h, v, u, gates, next_site=None):
+        delta = None
+        if isinstance(next_site, tuple):
+            next_site, delta = next_site
         if next_site is not None and h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
             from .kernels import Boundary
             y, m, q, c = Boundary.apply(h, v, u, gates, next_site.token_weight,
-                                        next_site.bias, next_site.mix_scales)
+                                        next_site.bias, next_site.mix_scales, delta)
             return y, Prepared(m, q, c)
-        return reference_write(h, v, u, gates)
+        return reference_write(h, v, u, gates, delta)
 
 
 class SimpleVelRes(ReferenceLM):
@@ -113,7 +119,11 @@ class SimpleVelRes(ReferenceLM):
         )
         self.residual_maps.append(GroupedSite(config.width, readout=True))
 
+    def _write_targets(self):
+        return iter(list(self.residual_maps)[1:])
+
     def _ordinary_hidden(self, idx):
+        targets = self._write_targets()
         h = self._embed_reference(idx)
         v = torch.zeros_like(h)
         length = idx.size(1)
@@ -122,10 +132,10 @@ class SimpleVelRes(ReferenceLM):
             ve = self.value_embeds[str(i)](idx).to(h.dtype) if str(i) in self.value_embeds else None
             window = self._window(i, self.config.n_layer)
             attn, mlp = self.residual_maps[2 * i], self.residual_maps[2 * i + 1]
-            h, v = attn.step(h, v, layer.attn, ve, cos_sin, window, None, next_site=mlp)
+            h, v = attn.step(h, v, layer.attn, ve, cos_sin, window, None, next_site=next(targets))
             self._record("block", physical=i, virtual=i, window=window[0], tokens=idx.numel(),
                          sequence_len=length, ve=ve is not None, mixer="softmax", residual=self.config.method)
-            h, v = mlp.step(h, v, layer.mlp, next_site=self.residual_maps[2 * i + 2])
+            h, v = mlp.step(h, v, layer.mlp, next_site=next(targets))
         return self.residual_maps[-1](h, v)[0], None
 
 

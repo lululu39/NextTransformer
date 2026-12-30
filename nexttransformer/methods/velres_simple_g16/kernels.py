@@ -116,15 +116,16 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
     if U is None:
         tl.store(DV + off, dm, live)
     else:
-        beta = tl.load(Prev + r * P + 16 + g)
-        old_v = tl.load(PrevV + off, live, 0.).to(tl.float32)
         u = tl.load(U + off, live, 0.).to(tl.float32)
         if P == 49:
             u *= tl.load(Prev + r * P + 48)
-        tl.store(DV + off, beta[:, None] * dm, live)
+        if PrevV is not None:
+            beta = tl.load(Prev + r * P + 16 + g)
+            old_v = tl.load(PrevV + off, live, 0.).to(tl.float32)
+            tl.store(DV + off, beta[:, None] * dm, live)
+            tl.store(DP + r * P + 16 + g, tl.sum(dm * old_v, 1))
         tl.store(DM + off, dm, live)
         tl.store(DP + r * P + g, 0.)
-        tl.store(DP + r * P + 16 + g, tl.sum(dm * old_v, 1))
         tl.store(DP + r * P + 32 + g, tl.sum(dm * u, 1))
 
     # x_gate dot (dlogit @ W) = dlogit dot (W @ x_gate). This lets the
@@ -155,9 +156,48 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
 
 
 @triton.jit
+def _history(Delta, PrevV, U, Prev, M):
+    r = tl.program_id(0)
+    g = tl.arange(0, 16)
+    j = tl.arange(0, 128)
+    off = (r * 16 + g[:, None]) * 96 + j[None, :]
+    live = j[None, :] < 96
+    v = tl.load(PrevV + off, live, 0.).to(tl.float32)
+    f = tl.load(U + off, live, 0.).to(tl.float32)
+    beta = tl.load(Prev + r * 49 + 16 + g)
+    eta = tl.load(Prev + r * 49 + 32 + g)
+    alpha = tl.load(Prev + r * 49 + 48)
+    rot = tl.load(Delta + g[:, None] * 16 + g[None, :]).to(tl.bfloat16)
+    history = (beta[:, None] * v).to(tl.bfloat16)
+    # Preserve the original FMA and apply the BF16 correction to history alone.
+    base = tl.fma(beta[:, None], v, eta[:, None] * (alpha * f))
+    tl.store(M + off, base + tl.dot(rot, history, out_dtype=tl.float32), live)
+
+
+@triton.jit
+def _history_vjp(Delta, PrevV, DM, Prev, DV, DP, DDelta):
+    r = tl.program_id(0)
+    g = tl.arange(0, 16)
+    j = tl.arange(0, 128)
+    off = (r * 16 + g[:, None]) * 96 + j[None, :]
+    live = j[None, :] < 96
+    beta = tl.load(Prev + r * 49 + 16 + g)
+    v = tl.load(PrevV + off, live, 0.).to(tl.float32)
+    dm = tl.load(DM + off, live, 0.)
+    ij = g[:, None] * 16 + g[None, :]
+    rot = tl.load(Delta + ij).to(tl.bfloat16)
+    history = (beta[:, None] * v).to(tl.bfloat16)
+    dkept = dm.to(tl.float32) + tl.dot(tl.trans(rot), dm, out_dtype=tl.float32)
+    drot = tl.dot(dm, tl.trans(history), out_dtype=tl.float32)
+    tl.store(DDelta + r * 256 + ij, drot)
+    tl.store(DV + off, beta[:, None] * dkept, live)
+    tl.store(DP + r * 49 + 16 + g, tl.sum(dkept * v, 1))
+
+
+@triton.jit
 def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
-    r = tl.program_id(0) * R + tl.arange(0, R)
-    col = tl.program_id(1) * D + tl.arange(0, D)
+    r = tl.program_id(1) * R + tl.arange(0, R)
+    col = tl.program_id(0) * D + tl.arange(0, D)
     k = tl.arange(0, 64 if K >= 48 else 16)
     z = tl.load(G + r[:, None] * K + k[None, :], (r[:, None] < N) & (k[None, :] < K), 0.)
     hi = z.to(tl.bfloat16)
@@ -176,7 +216,7 @@ def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl
     if DU is not None:
         dm = tl.load(DM + off, mask, 0.).to(tl.float32)
         # A 64-column tile spans at most two of the 96-channel groups.
-        base = tl.program_id(1) * D // 96
+        base = tl.program_id(0) * D // 96
         eta0 = tl.load(Prev + r * P + 32 + base, r < N, 0.)
         eta1 = tl.load(Prev + r * P + 33 + base, (r < N) & (base < 15), 0.)
         eta = tl.where(col[None, :] >= 96 * (base + 1), eta1[:, None], eta0[:, None])
@@ -185,7 +225,7 @@ def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl
             # The scalar step receives both the position and velocity contributions.
             f = tl.load(U + off, mask, 0.).to(tl.float32)
             da = tl.sum(displacement_grad * f, 1)
-            tl.store(DA + r * 24 + tl.program_id(1), da, r < N)
+            tl.store(DA + r * 24 + tl.program_id(0), da, r < N)
             alpha = tl.load(Prev + r * P + 48, r < N, 0.)
             displacement_grad *= alpha[:, None]
         tl.store(DU + off, displacement_grad, mask)
@@ -231,7 +271,7 @@ def _finish(Partial, W, S, DW, DS, NS, K: tl.constexpr, BLOCK: tl.constexpr):
 
 class Boundary(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, u, prev, w, bias, scales):
+    def forward(ctx, h, v, u, prev, w, bias, scales, delta=None):
         ctx.set_materialize_grads(False)
         k, d = w.shape
         n = h.numel() // d
@@ -248,13 +288,20 @@ class Boundary(torch.autograd.Function):
         q = torch.empty_like(y)
         c = z.new_empty((*h.shape[:-1], k))
         stats = z.new_empty((n, 4))
-        _read[(n,)](y, v, u, prev, z, bias, scales, m, q, c, stats, p, k, GATE_EPS, TAU**2, num_warps=4)
-        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats, z)
+        # Keep the same RMS reduction layout at identity. Fusing its reductions
+        # into the tensor-core tile changes the rounding of the signed read.
+        read_v, update = v, u
+        if delta is not None:
+            _history[(n,)](delta, v, u, prev, m, num_warps=4)
+            read_v, update = m, None
+        _read[(n,)](y, read_v, update, prev, z, bias, scales, m, q, c, stats, p, k,
+                    GATE_EPS, TAU**2, num_warps=4)
+        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats, z, delta)
         return y, m, q, c
 
     @staticmethod
     def backward(ctx, ah, av, dq, dc):
-        y, m, u, prev, old_v, w, pair, scales, c, stats, z = ctx.saved_tensors
+        y, m, u, prev, old_v, w, pair, scales, c, stats, z, delta = ctx.saved_tensors
         n, k = stats.size(0), w.size(0)
         p = prev.size(-1) if prev is not None else 0
         dh = torch.empty_like(y)
@@ -266,10 +313,17 @@ class Boundary(torch.autograd.Function):
         dc = dc.contiguous() if dc is not None else None
         ah = ah.contiguous() if ah is not None else None
         av = av.contiguous() if av is not None else None
-        _adjoint[(n,)](y, m, c, scales, z, stats, dq, dc, av, old_v, u, prev, dv, dp, dh0, dm, dz, g, p, k,
+        direct_v = old_v if delta is None else None
+        _adjoint[(n,)](y, m, c, scales, z, stats, dq, dc, av, direct_v, u, prev, dv, dp, dh0, dm, dz, g, p, k,
                        num_warps=2)
+        parts = None
+        if delta is not None:
+            # One warp per token. Keep this product separate from the register-heavy
+            # norm backward. Only d_beta and d_old_v use the rotated gradient.
+            parts = delta.new_empty(n, 16, 16)
+            _history_vjp[(n,)](delta, old_v, dm, prev, dv, dp, parts, num_warps=1)
         da = z.new_empty((n, 24)) if p == 49 else None
-        _propagate[(triton.cdiv(n, 64), 24)](g, pair, dh0, ah, dm, prev, dh, du, u, da,
+        _propagate[(24, triton.cdiv(n, 64))](g, pair, dh0, ah, dm, prev, dh, du, u, da,
                                             n, p, k, 64, 64, num_warps=4)
         if p == 49:
             _step_grad[(triton.cdiv(n, 32),)](da, dp, n)
@@ -282,4 +336,4 @@ class Boundary(torch.autograd.Function):
         ds = temp[:k // 16 * 16].view(k // 16, -1).sum(1)
         if k == 49:
             ds = torch.cat((ds, temp[48:].sum(1)))
-        return dh, dv, du, dp, dw, dz.sum(0), ds
+        return dh, dv, du, dp, dw, dz.sum(0), ds, parts.sum(0) if parts is not None else None

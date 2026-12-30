@@ -9,6 +9,7 @@ from nexttransformer.runtime.files import atomic_json
 BINS = 1000
 CHANNEL_READ = "single_stream_r16_dual_step_read"
 ORTHOGONAL = "single_stream_g16_orthogonal"
+VELOCITY_ORTHOGONAL = "velres_simple_g16_alpha_orthogonal"
 GROUPED_READ = ("single_stream_g16_dual_step_read", ORTHOGONAL)
 DUAL_STEP = ("single_stream_g16_dual_step", *GROUPED_READ)
 
@@ -134,8 +135,11 @@ def install(trainer):
                     hook.remove()
             pending["alpha"] = hist.finish(result["input_tokens"], kwargs["world"])
             return result
-        if method in ("velres_simple_g16", "velres_simple_g16_alpha") and kwargs.get("split", "val") == "val":
-            return _measure_velocity(model, evaluate, pending, *args, **kwargs)
+        if method in ("velres_simple_g16", "velres_simple_g16_alpha", VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
+            result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
+            if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:
+                rotations.update(model.residual_maps.diagnostics())
+            return result
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda", CHANNEL_READ) and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         velocity = method == "velres_dual_g16"
