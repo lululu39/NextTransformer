@@ -24,7 +24,7 @@ def grouped_product(gate, x):
     return (gate[..., None] * x.unflatten(-1, (GROUPS, -1))).flatten(-2)
 
 
-def reference_read(h, v, weight, bias, scales, velocity_weight=None):
+def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=False):
     x, m = h.to(weight.dtype), v.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
     inv = (h2 + GATE_EPS).rsqrt()
@@ -32,15 +32,18 @@ def reference_read(h, v, weight, bias, scales, velocity_weight=None):
     scale = scales[:3].repeat_interleave(GROUPS)
     if weight.size(0) == 49:
         scale = torch.cat((scale, scales[3:]))
-    z = F.linear(x, weight) * inv
-    if velocity_weight is not None:
-        z = z + F.linear(soft, velocity_weight)
+    if summed:
+        z = F.linear(x * inv + soft, weight)
+    else:
+        z = F.linear(x, weight) * inv
+        if velocity_weight is not None:
+            z = z + F.linear(soft, velocity_weight)
     z = z * scale + bias
     mu = 2 * torch.tanh(.5 * z[..., :GROUPS])
     gates = mu if weight.size(0) == GROUPS else torch.cat((mu, z[..., 16:48].sigmoid()), -1)
     if weight.size(0) == 49:
         gates = torch.cat((gates, 2 * z[..., 48:].sigmoid()), -1)
-    position = unit(x) if velocity_weight is None else x * h2.clamp_min(1.e-12).rsqrt()
+    position = unit(x) if velocity_weight is None and not summed else x * h2.clamp_min(1.e-12).rsqrt()
     return unit(position + grouped_product(mu, soft)).to(h.dtype), gates
 
 
@@ -64,6 +67,7 @@ class Prepared(NamedTuple):
 class GroupedSite(nn.Module):
     """The head reads the same two updated states, with just the 16 signed gates."""
     step = MomentumSite.step
+    summed = False
 
     def __init__(self, width, *, readout=False, scalar_step=False, velocity_gates=False):
         super().__init__()
@@ -86,17 +90,20 @@ class GroupedSite(nn.Module):
         if self.scalar_step:
             self.bias[48] = math.log(.05 / 1.95)
 
+    def boundary(self, h, v, u=None, gates=None, delta=None):
+        from .kernels import Boundary
+        return Boundary.apply(h, v, u, gates, self.token_weight, self.bias, self.mix_scales,
+                              delta, self.velocity_weight)
+
     def forward(self, h, memory, *, for_write=False):
         if isinstance(memory, Prepared):
             v, q, gates = memory
         elif h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
-            from .kernels import Boundary
-            h, v, q, gates = Boundary.apply(
-                h, memory, None, None, self.token_weight, self.bias, self.mix_scales, None, self.velocity_weight
-            )
+            h, v, q, gates = self.boundary(h, memory)
         else:
             v = h.new_zeros((1, 1, h.size(-1))) if memory is None else memory
-            q, gates = reference_read(h, v, self.token_weight, self.bias, self.mix_scales, self.velocity_weight)
+            q, gates = reference_read(h, v, self.token_weight, self.bias, self.mix_scales,
+                                      self.velocity_weight, summed=self.summed)
         return (q, gates, h, v) if for_write else (q, gates)
 
     def write(self, h, v, u, gates, next_site=None):
@@ -104,14 +111,13 @@ class GroupedSite(nn.Module):
         if isinstance(next_site, tuple):
             next_site, delta = next_site
         if next_site is not None and h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
-            from .kernels import Boundary
-            y, m, q, c = Boundary.apply(h, v, u, gates, next_site.token_weight,
-                                        next_site.bias, next_site.mix_scales, delta, next_site.velocity_weight)
+            y, m, q, c = next_site.boundary(h, v, u, gates, delta)
             return y, Prepared(m, q, c)
         return reference_write(h, v, u, gates, delta)
 
 
 class SimpleVelRes(ReferenceLM):
+    site_type = GroupedSite
     scalar_step = False
     velocity_gates = False
 
@@ -126,10 +132,10 @@ class SimpleVelRes(ReferenceLM):
             if isinstance(module, nn.Embedding):
                 module.reset_parameters = _embedding_reset_by_shell
         self.residual_maps = nn.ModuleList(
-            GroupedSite(config.width, scalar_step=self.scalar_step, velocity_gates=self.velocity_gates)
+            self.site_type(config.width, scalar_step=self.scalar_step, velocity_gates=self.velocity_gates)
             for _ in range(2 * config.n_layer)
         )
-        self.residual_maps.append(GroupedSite(config.width, readout=True, velocity_gates=self.velocity_gates))
+        self.residual_maps.append(self.site_type(config.width, readout=True, velocity_gates=self.velocity_gates))
 
     def _write_targets(self):
         return iter(list(self.residual_maps)[1:])

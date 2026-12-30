@@ -1,0 +1,12 @@
+{
+  "name": "velres_simple_g16_alpha_sum",
+  "family": "residual",
+  "title": "Simple VelRes using a shared projection of normalized position plus velocity",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

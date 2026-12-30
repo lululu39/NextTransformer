@@ -56,7 +56,7 @@ def _add_project(H, U, Prev, W, Y, Z, N, P: tl.constexpr, K: tl.constexpr, R: tl
 
 
 @triton.jit
-def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, T2: tl.constexpr, ZV=None):
+def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, T2: tl.constexpr, ZV=None, SUMMED: tl.constexpr = False):
     r = tl.program_id(0)
     g = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -72,10 +72,16 @@ def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.cons
             u *= tl.load(Prev + r * P + 48)
         v = _bf(tl.fma(beta[:, None], v, eta[:, None] * u))
         tl.store(M + off, v, live)
-    h2 = tl.sum(h * h) / 1536
-    inv = tl.rsqrt(h2 + EPS)
-    ih = tl.rsqrt(tl.maximum(h2, 1.e-12))
-    iv = tl.rsqrt(tl.sum(v * v) / 1536 + T2)
+    if SUMMED:
+        # The shared projection already used both inverse RMS values.
+        ih = tl.abs(tl.load(Stats + r * 4 + 1))
+        iv = tl.load(Stats + r * 4 + 2)
+        inv = 1.
+    else:
+        h2 = tl.sum(h * h) / 1536
+        inv = tl.rsqrt(h2 + EPS)
+        ih = tl.rsqrt(tl.maximum(h2, 1.e-12))
+        iv = tl.rsqrt(tl.sum(v * v) / 1536 + T2)
     for a in tl.static_range(K // 16):
         i = a * 16 + g
         z = tl.load(Z + r * K + i) * inv
@@ -98,15 +104,16 @@ def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.cons
     iq = tl.rsqrt(tl.maximum(sq, 1.e-12))
     tl.store(Q + off, raw_q * iq, live)
     # Store the two clamp masks in the signs of their inverse norms.
-    tl.store(Stats + r * 4, inv)
-    tl.store(Stats + r * 4 + 1, tl.where(h2 >= 1.e-12, ih, -ih))
-    tl.store(Stats + r * 4 + 2, iv)
+    if not SUMMED:
+        tl.store(Stats + r * 4, inv)
+        tl.store(Stats + r * 4 + 1, tl.where(h2 >= 1.e-12, ih, -ih))
+        tl.store(Stats + r * 4 + 2, iv)
     tl.store(Stats + r * 4 + 3, tl.where(sq >= 1.e-12, iq, -iq))
 
 
 @triton.jit
 def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, DZ, G,
-             P: tl.constexpr, K: tl.constexpr, ZV=None, GV=None):
+             P: tl.constexpr, K: tl.constexpr, ZV=None, GV=None, SUMMED: tl.constexpr = False):
     r = tl.program_id(0)
     g = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -127,7 +134,12 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
     # mu varies inside the RMS reduction, so scale the gradient before reducing.
     dy = mu[:, None] * dr
     dm = iv * (dy - y * (tl.sum(y * dy) / 1536))
-    if ZV is None:
+    if SUMMED:
+        # Derivatives through the two norms need the gradient of their sum.
+        # Delay both until the single projection backward has produced it.
+        tl.store(DH0 + off, dr, live)
+        inv = 1.
+    elif ZV is None:
         if AM is not None:
             dm = _bf(dm) + tl.load(AM + off, live, 0.).to(tl.float32)
         dm = _bf(dm)
@@ -159,8 +171,8 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
             gate = tl.load(C + r * K + i)
             dz = dc * gate * (1. - gate)
         dl = dz * tl.load(S + a)
-        z = tl.load(Z + r * K + i)
-        radial += tl.sum(z * dl, 0)
+        if not SUMMED:
+            radial += tl.sum(tl.load(Z + r * K + i) * dl, 0)
         tl.store(DZ + r * K + i, dz)
         tl.store(G + r * K + i, dl * inv)
         if ZV is not None:
@@ -171,7 +183,8 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
         a_step = tl.load(C + i_step)
         dz_step = tl.load(DC + i_step) * a_step * (1. - .5 * a_step) if DC is not None else 0.
         dl_step = dz_step * tl.load(S + 3)
-        radial += tl.load(Z + i_step) * dl_step
+        if not SUMMED:
+            radial += tl.load(Z + i_step) * dl_step
         tl.store(DZ + i_step, dz_step)
         tl.store(G + i_step, dl_step * inv)
         if ZV is not None:
@@ -180,7 +193,8 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
     if ZV is not None:
         # SoftRMSNorm has the same radial derivative with the softened inverse.
         tl.store(DM + off, dm - v * ((radial_v / 1536) * iv * iv * iv), live)
-    tl.store(DH0 + off, dh - h * ((radial / 1536) * inv * inv * inv), live)
+    if not SUMMED:
+        tl.store(DH0 + off, dh - h * ((radial / 1536) * inv * inv * inv), live)
 
 
 @triton.jit

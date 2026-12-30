@@ -1,0 +1,190 @@
+"""A single gate projection at each Simple VelRes write/read boundary."""
+import torch
+import triton
+import triton.language as tl
+
+from flash_residuals.ops.common._primitives import _bf
+from nexttransformer.methods.memres_g16_momentum import GATE_EPS
+from nexttransformer.methods.velres_simple_g16 import TAU
+from nexttransformer.methods.velres_simple_g16.kernels import (
+    _adjoint, _finish, _gate_dx, _read, _split,
+)
+
+
+@triton.jit
+def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr):
+    r = tl.program_id(0)
+    i = tl.arange(0, 16)
+    j = tl.arange(0, 128)
+    off = (r * 16 + i[:, None]) * 96 + j[None, :]
+    live = j[None, :] < 96
+    h = tl.load(H + off, live, 0.).to(tl.float32)
+    v = tl.load(V + off, live, 0.).to(tl.float32)
+    if U is not None:
+        beta = tl.load(Prev + r * 49 + 16 + i)
+        eta = tl.load(Prev + r * 49 + 32 + i)
+        u = tl.load(U + off, live, 0.).to(tl.float32) * tl.load(Prev + r * 49 + 48)
+        h = _bf(h + u)
+        v = _bf(tl.fma(beta[:, None], v, eta[:, None] * u))
+        tl.store(Y + off, h, live)
+        tl.store(M + off, v, live)
+    h2 = tl.sum(h * h) / 1536
+    ih = tl.rsqrt(tl.maximum(h2, 1.e-12))
+    tl.store(Stats + 4 * r, tl.rsqrt(h2 + EPS))
+    tl.store(Stats + 4 * r + 1, tl.where(h2 >= 1.e-12, ih, -ih))
+    tl.store(Stats + 4 * r + 2, tl.rsqrt(tl.sum(v * v) / 1536 + T2))
+
+
+@triton.jit
+def _sum_tile(H, V, Stats, r, d, N):
+    off = r[:, None] * 1536 + d[None, :]
+    live = r < N
+    h = tl.load(H + off, live[:, None], 0.).to(tl.float32)
+    v = tl.load(V + off, live[:, None], 0.).to(tl.float32)
+    inv = tl.load(Stats + 4 * r, live, 0.)
+    iv = tl.load(Stats + 4 * r + 2, live, 0.)
+    return h * inv[:, None] + v * iv[:, None]
+
+
+@triton.jit
+def _dot(a, hi, lo):
+    # Match the parent's paired BF16 precision for the FP32 sum and weight.
+    ah = a.to(tl.bfloat16)
+    al = (a - ah.to(tl.float32)).to(tl.bfloat16)
+    return tl.dot(ah, hi, tl.dot(al, hi, tl.dot(ah, lo)))
+
+
+@triton.jit
+def _project(H, V, Stats, Pair, Z, N, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
+    r = tl.program_id(0) * R + tl.arange(0, R)
+    B: tl.constexpr = 64 if K == 49 else 16
+    k = tl.arange(0, B)
+    acc = tl.full((R, B), 0., tl.float32)
+    for i in range(0, 1536, D):
+        d = i + tl.arange(0, D)
+        x = _sum_tile(H, V, Stats, r, d, N)
+        p = Pair + k[:, None] * 1536 + d[None, :]
+        wh = tl.load(p, k[:, None] < K, 0.)
+        wl = tl.load(p + K * 1536, k[:, None] < K, 0.)
+        acc += _dot(x, tl.trans(wh), tl.trans(wl))
+    tl.store(Z + r[:, None] * K + k[None, :], acc, (r[:, None] < N) & (k[None, :] < K))
+
+
+@triton.jit
+def _grad_w(H, V, Stats, DZ, Parts, N, K: tl.constexpr, R: tl.constexpr):
+    d = tl.program_id(0) * 128 + tl.arange(0, 128)
+    block = tl.program_id(1)
+    B: tl.constexpr = 64 if K == 49 else 16
+    k = tl.arange(0, B)
+    acc = tl.full((B, 128), 0., tl.float32)
+    for i in range(0, 512, R):
+        r = block * 512 + i + tl.arange(0, R)
+        x = _sum_tile(H, V, Stats, r, d, N)
+        xh = x.to(tl.bfloat16)
+        xl = (x - xh.to(tl.float32)).to(tl.bfloat16)
+        dz = tl.load(DZ + r[:, None] * K + k[None, :], (r[:, None] < N) & (k[None, :] < K), 0.)
+        acc += _dot(tl.trans(dz), xh, xl)
+    tl.store(Parts + (block * K + k[:, None]) * 1536 + d[None, :], acc, k[:, None] < K)
+
+
+@triton.jit
+def _grad_input(G, Pair, DX, N, K: tl.constexpr):
+    r = tl.program_id(1) * 64 + tl.arange(0, 64)
+    col = tl.program_id(0) * 128 + tl.arange(0, 128)
+    gx = _gate_dx(G, Pair, r, col, N, K)
+    tl.store(DX + r[:, None] * 1536 + col[None, :], gx, r[:, None] < N)
+
+
+@triton.jit
+def _backward(Y, M, Stats, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K: tl.constexpr):
+    r = tl.program_id(0)
+    i = tl.arange(0, 16)
+    j = tl.arange(0, 128)
+    off = (r * 16 + i[:, None]) * 96 + j[None, :]
+    live = j[None, :] < 96
+    inv = tl.load(Stats + 4 * r)
+    ih_raw = tl.load(Stats + 4 * r + 1)
+    iv = tl.load(Stats + 4 * r + 2)
+    h = tl.load(Y + off, live, 0.).to(tl.float32)
+    v = tl.load(M + off, live, 0.).to(tl.float32) * iv
+    dr = tl.load(DR + off, live, 0.)
+    dx = tl.load(DX + off, live, 0.)
+    mu = tl.load(Gates + r * K + i)
+    # dx is shared by both normalized gate inputs. The signed branch read
+    # adds dr to the h path and mu * dr to the soft-normalized v path.
+    x = h * tl.abs(ih_raw)
+    dh = tl.abs(ih_raw) * (dr - tl.where(ih_raw > 0., x * (tl.sum(x * dr) / 1536), 0.))
+    gate_h = h * inv
+    dh += inv * (dx - gate_h * (tl.sum(gate_h * dx) / 1536))
+    dm = dx + mu[:, None] * dr
+    dm = iv * (dm - v * (tl.sum(v * dm) / 1536))
+    if AH is not None:
+        dh = _bf(dh) + tl.load(AH + off, live, 0.).to(tl.float32)
+    if AV is not None:
+        dm = _bf(dm) + tl.load(AV + off, live, 0.).to(tl.float32)
+    dh, dm = _bf(dh), _bf(dm)
+    tl.store(DH + off, dh, live)
+    if U is None:
+        tl.store(DV + off, dm, live)
+    else:
+        beta = tl.load(Prev + r * 49 + 16 + i)
+        eta = tl.load(Prev + r * 49 + 32 + i)
+        alpha = tl.load(Prev + r * 49 + 48)
+        old = tl.load(V + off, live, 0.).to(tl.float32)
+        f = tl.load(U + off, live, 0.).to(tl.float32)
+        step_grad = dh + eta[:, None] * dm
+        tl.store(DV + off, beta[:, None] * dm, live)
+        tl.store(DU + off, alpha * step_grad, live)
+        tl.store(DP + r * 49 + i, 0.)
+        tl.store(DP + r * 49 + 16 + i, tl.sum(dm * old, 1))
+        tl.store(DP + r * 49 + 32 + i, tl.sum(dm * (alpha * f), 1))
+        tl.store(DP + r * 49 + 48, tl.sum(step_grad * f))
+
+
+class SumBoundary(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, h, v, u, prev, w, bias, scales):
+        ctx.set_materialize_grads(False)
+        h, v = h.contiguous(), v.contiguous()
+        u = u.contiguous() if u is not None else None
+        k, d = w.shape
+        n = h.numel() // d
+        y = h if u is None else torch.empty_like(h)
+        m = v if u is None else torch.empty_like(v)
+        q = torch.empty_like(h)
+        z = w.new_empty(n, k)
+        c = z.new_empty((*h.shape[:-1], k))
+        stats = z.new_empty(n, 4)
+        pair = h.new_empty(2 * k, d)
+        _split[(k * 3,)](w, pair, k * d)
+        _prepare[(n,)](h, v, u, prev, y, m, stats, GATE_EPS, TAU**2, num_warps=4)
+        _project[(triton.cdiv(n, 64),)](y, m, stats, pair, z, n, k, 64, 64, num_warps=4, num_stages=3)
+        _read[(n,)](y, m, None, None, z, bias, scales, None, q, c, stats, 0, k, GATE_EPS, TAU**2,
+                    SUMMED=True, num_warps=4)
+        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats)
+        return y, m, q, c
+
+    @staticmethod
+    def backward(ctx, ah, av, dq, dc):
+        y, m, u, prev, old, w, pair, scales, c, stats = ctx.saved_tensors
+        n, k = stats.size(0), w.size(0)
+        dh, dv = torch.empty_like(y), torch.empty_like(m)
+        du, dp = (torch.empty_like(x) if x is not None else None for x in (u, prev))
+        ah, av, dq, dc = (x.contiguous() if x is not None else None for x in (ah, av, dq, dc))
+        if dq is None:
+            dq = torch.zeros_like(y)
+        dr, dx = (stats.new_empty(y.shape) for _ in range(2))
+        dz, g = (stats.new_empty(n, k) for _ in range(2))
+        _adjoint[(n,)](y, m, c, scales, None, stats, dq, dc, None, None, None, None, None, None,
+                       dr, None, dz, g, 0, k, SUMMED=True, num_warps=2)
+        _grad_input[(12, triton.cdiv(n, 64))](g, pair, dx, n, k, num_warps=4)
+        _backward[(n,)](y, m, stats, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp, k, num_warps=4)
+        splits = triton.cdiv(n, 512)
+        partial = w.new_empty(splits, k, 1536)
+        _grad_w[(12, splits)](y, m, stats, dz, partial, n, k, 32, num_warps=4, num_stages=3)
+        dw, temp = torch.empty_like(w), w.new_empty(k, 12)
+        _finish[(k, 12)](partial, w, scales, dw, temp, splits, k, triton.next_power_of_2(splits), num_warps=4)
+        ds = temp[:k // 16 * 16].view(k // 16, -1).sum(1)
+        if k == 49:
+            ds = torch.cat((ds, temp[48:].sum(1)))
+        return dh, dv, du, dp, dw, dz.sum(0), ds

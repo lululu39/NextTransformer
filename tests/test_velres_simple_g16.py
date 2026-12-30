@@ -229,3 +229,56 @@ def test_joint_position_velocity_gates(rows):
         a, b = x.double().flatten(), y.double().flatten()
         assert (a - b).norm() < .01 * b.norm()
         assert F.cosine_similarity(a, b, dim=0) > .9999
+
+
+@pytest.mark.parametrize("readout", [False, True])
+def test_summed_gate_reference(readout):
+    from nexttransformer.methods.velres_simple_g16_alpha_sum import SumSite
+
+    torch.manual_seed(704)
+    site = SumSite(96, scalar_step=True, readout=readout).double()
+    assert site.velocity_weight is None and not site.token_weight.count_nonzero()
+    h, v = torch.randn(2, 11, 96, dtype=torch.double)
+    with torch.no_grad():
+        site.token_weight.normal_(std=.1)
+        site.mix_scales.uniform_(-.1, .2)
+    _, actual = site(h, v)
+    x = F.rms_norm(h, (96,), eps=1.e-6)
+    m = F.rms_norm(v, (96,), eps=.05**2)
+    scale = site.mix_scales.repeat_interleave(16)[:site.bias.numel()]
+    z = scale * (F.linear(x, site.token_weight) + F.linear(m, site.token_weight)) + site.bias
+    mu = 2 * torch.tanh(z[:, :16] / 2)
+    expected = mu if readout else torch.cat((mu, z[:, 16:48].sigmoid(), 2 * z[:, 48:].sigmoid()), 1)
+    torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+@pytest.mark.parametrize("rows", [49, 16])
+def test_summed_projection_boundary(rows):
+    from nexttransformer.methods.velres_simple_g16_alpha_sum.kernels import SumBoundary
+
+    torch.manual_seed(317 + torch.cuda.current_device())
+    h, v, f = torch.randn(3, 257, 1536, dtype=torch.bfloat16, device="cuda")
+    v[:10] *= 1.e-5
+    prev = torch.rand(257, 49, device="cuda")
+    prev[:, -1] *= 2
+    w = torch.randn(rows, 1536, device="cuda") * .05
+    b = torch.randn(rows, device="cuda") * .3
+    s = torch.tensor([.03, -.2, .5, -.02], device="cuda")[:(rows + 15) // 16]
+    inputs = tuple(x.requires_grad_() for x in (h, v, f, prev, w, b, s))
+    ref = tuple(x.detach().double().requires_grad_() for x in inputs)
+    # Sharing one leaf also checks the sum of the two weight gradients.
+    expected = oracle(*ref, wv=ref[4])
+    actual = SumBoundary.apply(*inputs)
+    used = (2,) if rows == 16 else (0, 1, 2, 3)
+    seeds = [torch.randn_like(value) for value in actual]
+
+    def gradients(outputs, params):
+        return torch.autograd.grad([outputs[i] for i in used], params,
+                                   [seeds[i].to(outputs[i]) for i in used])
+
+    for x, y in zip((*actual, *gradients(actual, inputs)),
+                    (*expected, *gradients(expected, ref)), strict=True):
+        a, b = x.double().flatten(), y.double().flatten()
+        assert (a - b).norm() < .01 * b.norm()
+        assert F.cosine_similarity(a, b, dim=0) > .9999
