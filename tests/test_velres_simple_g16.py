@@ -156,3 +156,33 @@ def test_shared_step():
 @pytest.mark.parametrize("kind", ["middle", "head"])
 def test_rotated_velocity(kind):
     cuda_errors(257, kind, scalar_step=True, rotation=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+def test_orthogonal_ffn_and_capped_readout():
+    """Only a training loss can consume the raw BF16 head projection."""
+    from dataclasses import replace
+
+    from nexttransformer.methods.single_stream_g16_dual_step_read import ReadMLP
+    from nexttransformer.models.config import debug_config
+    from nexttransformer.models.lm import build_model
+    from nexttransformer.runtime.speedups.kernels import CappedCrossEntropy
+
+    config = debug_config("velres_simple_g16_alpha_orthogonal", width=96)
+    model = build_model(replace(config, vocab_size=32768), device="cuda")
+    assert all(isinstance(block.mlp, ReadMLP) for block in model.transformer.h)
+    x = torch.randn(2, 8, 96, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    targets = torch.randint(32768, (2, 8), device="cuda")
+    targets[0, 1] = -1
+    capped = model._readout(x, None)
+    reference = model._token_loss(capped, targets)
+    model._fused_head = True
+    raw = model._readout(x, None)
+    assert raw.dtype == torch.bfloat16 and raw.awaiting_cap
+    assert torch.equal(capped, 15 * torch.tanh(raw.float() / 15))
+    actual = CappedCrossEntropy.apply(raw, targets)
+    assert torch.equal(actual, reference)
+    params = (x, model.lm_head.weight)
+    a = torch.autograd.grad(actual.mean(), params)
+    b = torch.autograd.grad(reference.mean(), params)
+    assert all(torch.equal(u, v) for u, v in zip(a, b, strict=True))

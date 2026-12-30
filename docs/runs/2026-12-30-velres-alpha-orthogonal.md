@@ -97,3 +97,44 @@ the pair of streams once per group. This gives 12 projection groups for
 46 sublayers. Simple VelRes refreshes its gates from the newest h and
 writes both states at every sublayer. These measurements isolate the cost
 of adding Q to VelRes. They do not isolate each difference with SimpleHC.
+
+## FFN activation replay and optional fused readout
+
+The [updated plugin](../../nexttransformer/methods/velres_simple_g16_alpha_orthogonal/__init__.py)
+uses the same [FFN implementation](../../nexttransformer/methods/single_stream_g16_dual_step_read/replay.py)
+as the single-stream G16 model for BF16 CUDA training. Backward rebuilds
+the squared ReLU during its derivative calculation. Neither FFN matrix
+multiply is replayed. Removing one saved BF16 tensor of shape
+16,384 × 6,144 per layer saves 4.3125 GiB across 23 layers per GPU.
+
+For an additional exact optimization, pass `--speedups readout`. With
+training targets present, the signed read sends its already normalized
+state straight to the LM head. The upstream kernel fuses the logit cap
+and cross entropy. It keeps BF16 logits and row statistics for backward.
+Evaluation and requests for logits retain the original capped FP32 output.
+The training command controls this option and records it for resume.
+The FFN change alone requires no extra flags.
+
+[Full-batch measurements](artifacts/velres-ortho-ffn-20261230.json) use
+the same eight-GPU setup and timing protocol as above. The original row
+comes from revision `2b34d27`. All updates used synthetic inputs and
+were discarded. No formal training was launched.
+
+| Orthogonal VelRes | Seconds/update | Tokens/s | MFU | Peak allocated GiB/GPU |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 2.061 | 508,706 | 30.26% | 49.35 |
+| FFN replay | 1.953 | 536,796 | 31.93% | 45.03 |
+| FFN replay and fused readout | 1.837 | 570,907 | 33.96% | 39.04 |
+
+All 72 training microbatches per rank dispatched the fused loss in the
+last row. For comparisons of residual mechanisms, match these execution
+optimizations across models or report the settings separately.
+
+FFN outputs and input and weight gradients matched bitwise at 257 and
+16,384 rows. With active rotations and nonzero projections, the full model
+matched the original per-token loss including ignored targets and the
+checked gradients of the LM head, both final FFN projections, final gate
+projection and readout gate projection. Logits and evaluation loss also
+matched. The capped CORE-22 smoke check and subsequent eight-rank FSDP
+backward passed. [Recalibration](../../evidence/costs/velres-ortho-ffn-20261230/velres_simple_g16_alpha_orthogonal.json)
+preserved all parameters, protocol settings and theoretical FLOPs.
