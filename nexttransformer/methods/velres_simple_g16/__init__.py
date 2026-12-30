@@ -24,19 +24,24 @@ def grouped_product(gate, x):
     return (gate[..., None] * x.unflatten(-1, (GROUPS, -1))).flatten(-2)
 
 
-def reference_read(h, v, weight, bias, scales):
+def reference_read(h, v, weight, bias, scales, velocity_weight=None):
     x, m = h.to(weight.dtype), v.to(weight.dtype)
-    inv = (x.square().mean(-1, keepdim=True) + GATE_EPS).rsqrt()
+    h2 = x.square().mean(-1, keepdim=True)
+    inv = (h2 + GATE_EPS).rsqrt()
+    soft = m * (m.square().mean(-1, keepdim=True) + TAU**2).rsqrt()
     scale = scales[:3].repeat_interleave(GROUPS)
     if weight.size(0) == 49:
         scale = torch.cat((scale, scales[3:]))
-    z = F.linear(x, weight) * inv * scale + bias
+    z = F.linear(x, weight) * inv
+    if velocity_weight is not None:
+        z = z + F.linear(soft, velocity_weight)
+    z = z * scale + bias
     mu = 2 * torch.tanh(.5 * z[..., :GROUPS])
     gates = mu if weight.size(0) == GROUPS else torch.cat((mu, z[..., 16:48].sigmoid()), -1)
     if weight.size(0) == 49:
         gates = torch.cat((gates, 2 * z[..., 48:].sigmoid()), -1)
-    soft = m * (m.square().mean(-1, keepdim=True) + TAU**2).rsqrt()
-    return unit(unit(x) + grouped_product(mu, soft)).to(h.dtype), gates
+    position = unit(x) if velocity_weight is None else x * h2.clamp_min(1.e-12).rsqrt()
+    return unit(position + grouped_product(mu, soft)).to(h.dtype), gates
 
 
 def reference_write(h, v, u, gates, delta=None):
@@ -60,12 +65,13 @@ class GroupedSite(nn.Module):
     """The head reads the same two updated states, with just the 16 signed gates."""
     step = MomentumSite.step
 
-    def __init__(self, width, *, readout=False, scalar_step=False):
+    def __init__(self, width, *, readout=False, scalar_step=False, velocity_gates=False):
         super().__init__()
         families = 1 if readout else 3
         self.scalar_step = scalar_step and not readout
         rows = families * GROUPS + int(self.scalar_step)
         self.token_weight = nn.Parameter(torch.empty(rows, width))
+        self.velocity_weight = nn.Parameter(torch.empty_like(self.token_weight)) if velocity_gates else None
         self.bias = nn.Parameter(torch.empty(rows))
         self.mix_scales = nn.Parameter(torch.empty(families + int(self.scalar_step)))
         self.reset_parameters()
@@ -73,6 +79,8 @@ class GroupedSite(nn.Module):
     @torch.no_grad()
     def reset_parameters(self):
         self.token_weight.zero_()
+        if self.velocity_weight is not None:
+            self.velocity_weight.zero_()
         self.bias.zero_()
         self.mix_scales.fill_(.01)
         if self.scalar_step:
@@ -83,10 +91,12 @@ class GroupedSite(nn.Module):
             v, q, gates = memory
         elif h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
             from .kernels import Boundary
-            h, v, q, gates = Boundary.apply(h, memory, None, None, self.token_weight, self.bias, self.mix_scales)
+            h, v, q, gates = Boundary.apply(
+                h, memory, None, None, self.token_weight, self.bias, self.mix_scales, None, self.velocity_weight
+            )
         else:
-            v = memory
-            q, gates = reference_read(h, v, self.token_weight, self.bias, self.mix_scales)
+            v = h.new_zeros((1, 1, h.size(-1))) if memory is None else memory
+            q, gates = reference_read(h, v, self.token_weight, self.bias, self.mix_scales, self.velocity_weight)
         return (q, gates, h, v) if for_write else (q, gates)
 
     def write(self, h, v, u, gates, next_site=None):
@@ -96,13 +106,14 @@ class GroupedSite(nn.Module):
         if next_site is not None and h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
             from .kernels import Boundary
             y, m, q, c = Boundary.apply(h, v, u, gates, next_site.token_weight,
-                                        next_site.bias, next_site.mix_scales, delta)
+                                        next_site.bias, next_site.mix_scales, delta, next_site.velocity_weight)
             return y, Prepared(m, q, c)
         return reference_write(h, v, u, gates, delta)
 
 
 class SimpleVelRes(ReferenceLM):
     scalar_step = False
+    velocity_gates = False
 
     # The independent final signed read already normalizes the mixture.
     _readout = VelRes._readout
@@ -115,9 +126,10 @@ class SimpleVelRes(ReferenceLM):
             if isinstance(module, nn.Embedding):
                 module.reset_parameters = _embedding_reset_by_shell
         self.residual_maps = nn.ModuleList(
-            GroupedSite(config.width, scalar_step=self.scalar_step) for _ in range(2 * config.n_layer)
+            GroupedSite(config.width, scalar_step=self.scalar_step, velocity_gates=self.velocity_gates)
+            for _ in range(2 * config.n_layer)
         )
-        self.residual_maps.append(GroupedSite(config.width, readout=True))
+        self.residual_maps.append(GroupedSite(config.width, readout=True, velocity_gates=self.velocity_gates))
 
     def _write_targets(self):
         return iter(list(self.residual_maps)[1:])
@@ -125,7 +137,9 @@ class SimpleVelRes(ReferenceLM):
     def _ordinary_hidden(self, idx):
         targets = self._write_targets()
         h = self._embed_reference(idx)
-        v = torch.zeros_like(h)
+        # All tokens have the same fixed initial velocity. The joint gate
+        # projects this one row before broadcasting, then writes a full state.
+        v = None if self.velocity_gates else torch.zeros_like(h)
         length = idx.size(1)
         cos_sin = self.cos[:, :length], self.sin[:, :length]
         for i, layer in enumerate(self.transformer.h):

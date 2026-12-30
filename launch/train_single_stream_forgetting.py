@@ -135,7 +135,7 @@ def install(trainer):
                     hook.remove()
             pending["alpha"] = hist.finish(result["input_tokens"], kwargs["world"])
             return result
-        if method in ("velres_simple_g16", "velres_simple_g16_alpha", VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
+        if method in ("velres_simple_g16", "velres_simple_g16_alpha", "velres_simple_g16_alpha_hv", VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
             result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
             if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:
                 rotations.update(model.residual_maps.diagnostics())

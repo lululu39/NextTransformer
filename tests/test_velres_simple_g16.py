@@ -26,7 +26,7 @@ def test_zero_init_and_last_write():
     assert not site.token_weight.count_nonzero()
 
 
-def oracle(h, v, u, prev, w, b, scales, a=None):
+def oracle(h, v, u, prev, w, b, scales, a=None, wv=None):
     def unit(x, eps=0.):
         return x * (x.square().mean(-1, True) + eps).clamp_min(1.e-12).rsqrt()
 
@@ -46,7 +46,10 @@ def oracle(h, v, u, prev, w, b, scales, a=None):
             diff = round_bf16(q - eye) @ round_bf16(kept.view(-1, 16, 96))
             kept = kept + diff.flatten(1)
         v = (kept + eta.repeat_interleave(96, -1) * u).bfloat16().double()
-    z = F.linear(unit(h, 1.e-6), w) * scales.repeat_interleave(16)[:w.size(0)] + b
+    z = F.linear(unit(h, 1.e-6), w)
+    if wv is not None:
+        z = z + F.linear(unit(v, .05**2), wv)
+    z = z * scales.repeat_interleave(16)[:w.size(0)] + b
     mu = 2 * (.5 * z[..., :16]).tanh()
     gates = torch.cat((mu, z[..., 16:48].sigmoid()), -1)
     if w.size(0) == 49:
@@ -186,3 +189,43 @@ def test_orthogonal_ffn_and_capped_readout():
     a = torch.autograd.grad(actual.mean(), params)
     b = torch.autograd.grad(reference.mean(), params)
     assert all(torch.equal(u, v) for u, v in zip(a, b, strict=True))
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
+@pytest.mark.parametrize("rows", [49, 16])
+def test_joint_position_velocity_gates(rows):
+    from nexttransformer.methods.velres_simple_g16.kernels import Boundary
+
+    torch.manual_seed(317 + torch.cuda.current_device())
+    h, v, f = torch.randn(3, 257, 1536, dtype=torch.bfloat16, device="cuda")
+    v[:10] *= 1.e-5
+    prev = torch.rand(257, 49, device="cuda")
+    prev[:, -1] *= 2
+    w = torch.randn(rows, 1536, device="cuda") * .05
+    b = torch.randn(rows, device="cuda") * .3
+    scales = torch.tensor([.03, -.2, .5, -.02], device="cuda")[:(rows + 15) // 16]
+    wv = torch.zeros_like(w, requires_grad=True)
+    args = tuple(x.requires_grad_() for x in (h, v, f, prev, w, b, scales))
+    baseline = Boundary.apply(*args)
+    seeds = [torch.randn_like(x) for x in baseline]
+    used = (2,) if rows == 16 else (0, 1, 2, 3)
+
+    def gradients(outputs, params):
+        return torch.autograd.grad([outputs[i] for i in used], params,
+                                   [seeds[i].to(outputs[i]) for i in used])
+
+    zero = Boundary.apply(*args, None, wv)
+    assert all(torch.equal(x, y) for x, y in zip(zero, baseline, strict=True))
+    grads = gradients(zero, (*args, wv))
+    assert all(torch.equal(x, y) for x, y in zip(grads[:-1], gradients(baseline, args), strict=True))
+    assert grads[-1].norm() > 0
+
+    with torch.no_grad():
+        wv.normal_(std=.045)
+    ref = tuple(x.detach().double().requires_grad_() for x in (*args, wv))
+    expected = oracle(*ref[:-1], wv=ref[-1])
+    actual = Boundary.apply(*args, None, wv)
+    for x, y in zip((*actual, *gradients(actual, (*args, wv))),
+                    (*expected, *gradients(expected, ref)), strict=True):
+        a, b = x.double().flatten(), y.double().flatten()
+        assert (a - b).norm() < .01 * b.norm()
+        assert F.cosine_similarity(a, b, dim=0) > .9999

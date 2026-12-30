@@ -15,7 +15,8 @@ from . import TAU
 
 
 @triton.jit
-def _add_project(H, U, Prev, W, Y, Z, N, P: tl.constexpr, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
+def _add_project(H, U, Prev, W, Y, Z, N, P: tl.constexpr, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr,
+                 VELOCITY: tl.constexpr = False):
     # A single CTA owns all gate columns, so each rounded position is stored once.
     r = tl.program_id(0) * R + tl.arange(0, R)
     B: tl.constexpr = 64 if K >= 48 else 16
@@ -32,7 +33,19 @@ def _add_project(H, U, Prev, W, Y, Z, N, P: tl.constexpr, K: tl.constexpr, R: tl
             u = tl.load(U + off, valid, 0.).to(tl.float32)
             if P == 49:
                 u = alpha[:, None] * u
-            h = (h.to(tl.float32) + u).to(tl.bfloat16)
+            if VELOCITY:
+                # 64 columns cross at most one 96-channel boundary.
+                base = s // 96
+                right = col[None, :] >= 96 * (base + 1)
+                b0 = tl.load(Prev + r * P + 16 + base, r < N, 0.)
+                b1 = tl.load(Prev + r * P + 17 + base, (r < N) & (base < 15), 0.)
+                e0 = tl.load(Prev + r * P + 32 + base, r < N, 0.)
+                e1 = tl.load(Prev + r * P + 33 + base, (r < N) & (base < 15), 0.)
+                beta = tl.where(right, b1[:, None], b0[:, None])
+                eta = tl.where(right, e1[:, None], e0[:, None])
+                h = tl.fma(beta, h.to(tl.float32), eta * u).to(tl.bfloat16)
+            else:
+                h = (h.to(tl.float32) + u).to(tl.bfloat16)
             tl.store(Y + off, h, valid)
         p = W + k[:, None] * 1536 + col[None, :]
         hi = tl.load(p, k[:, None] < K, 0.)
@@ -43,7 +56,7 @@ def _add_project(H, U, Prev, W, Y, Z, N, P: tl.constexpr, K: tl.constexpr, R: tl
 
 
 @triton.jit
-def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, T2: tl.constexpr):
+def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.constexpr, EPS: tl.constexpr, T2: tl.constexpr, ZV=None):
     r = tl.program_id(0)
     g = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -65,8 +78,10 @@ def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.cons
     iv = tl.rsqrt(tl.sum(v * v) / 1536 + T2)
     for a in tl.static_range(K // 16):
         i = a * 16 + g
-        z = tl.load(Z + r * K + i)
-        raw = (z * inv) * tl.load(S + a) + tl.load(Bias + i)
+        z = tl.load(Z + r * K + i) * inv
+        if ZV is not None:
+            z += tl.load(ZV + r * K + i) * iv
+        raw = z * tl.load(S + a) + tl.load(Bias + i)
         if a == 0:
             mu = 2. * libdevice.tanh(.5 * raw)
             tl.store(C + r * K + i, mu)
@@ -74,6 +89,8 @@ def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.cons
             tl.store(C + r * K + i, tl.sigmoid(raw))
     if K == 49:
         z_step = tl.load(Z + r * K + 48) * inv
+        if ZV is not None:
+            z_step += tl.load(ZV + r * K + 48) * iv
         logit = z_step * tl.load(S + 3) + tl.load(Bias + 48)
         tl.store(C + r * K + 48, 2. * tl.sigmoid(logit))
     raw_q = h * ih + mu[:, None] * (v * iv)
@@ -89,7 +106,7 @@ def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.cons
 
 @triton.jit
 def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, DZ, G,
-             P: tl.constexpr, K: tl.constexpr):
+             P: tl.constexpr, K: tl.constexpr, ZV=None, GV=None):
     r = tl.program_id(0)
     g = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -110,27 +127,29 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
     # mu varies inside the RMS reduction, so scale the gradient before reducing.
     dy = mu[:, None] * dr
     dm = iv * (dy - y * (tl.sum(y * dy) / 1536))
-    if AM is not None:
-        dm = _bf(dm) + tl.load(AM + off, live, 0.).to(tl.float32)
-    dm = _bf(dm)
-    if U is None:
-        tl.store(DV + off, dm, live)
-    else:
-        u = tl.load(U + off, live, 0.).to(tl.float32)
-        if P == 49:
-            u *= tl.load(Prev + r * P + 48)
-        if PrevV is not None:
-            beta = tl.load(Prev + r * P + 16 + g)
-            old_v = tl.load(PrevV + off, live, 0.).to(tl.float32)
-            tl.store(DV + off, beta[:, None] * dm, live)
-            tl.store(DP + r * P + 16 + g, tl.sum(dm * old_v, 1))
-        tl.store(DM + off, dm, live)
-        tl.store(DP + r * P + g, 0.)
-        tl.store(DP + r * P + 32 + g, tl.sum(dm * u, 1))
+    if ZV is None:
+        if AM is not None:
+            dm = _bf(dm) + tl.load(AM + off, live, 0.).to(tl.float32)
+        dm = _bf(dm)
+        if U is None:
+            tl.store(DV + off, dm, live)
+        else:
+            u = tl.load(U + off, live, 0.).to(tl.float32)
+            if P == 49:
+                u *= tl.load(Prev + r * P + 48)
+            if PrevV is not None:
+                beta = tl.load(Prev + r * P + 16 + g)
+                old_v = tl.load(PrevV + off, live, 0.).to(tl.float32)
+                tl.store(DV + off, beta[:, None] * dm, live)
+                tl.store(DP + r * P + 16 + g, tl.sum(dm * old_v, 1))
+            tl.store(DM + off, dm, live)
+            tl.store(DP + r * P + g, 0.)
+            tl.store(DP + r * P + 32 + g, tl.sum(dm * u, 1))
 
     # x_gate dot (dlogit @ W) = dlogit dot (W @ x_gate). This lets the
     # matmul epilogue finish both residual derivatives without a D-wide dlogit @ W buffer.
     radial = 0.
+    radial_v = 0.
     for a in tl.static_range(K // 16):
         i = a * 16 + g
         dc = tl.load(DC + r * K + i) if DC is not None else tl.full((16,), 0., tl.float32)
@@ -144,6 +163,9 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
         radial += tl.sum(z * dl, 0)
         tl.store(DZ + r * K + i, dz)
         tl.store(G + r * K + i, dl * inv)
+        if ZV is not None:
+            radial_v += tl.sum(tl.load(ZV + r * K + i) * dl, 0)
+            tl.store(GV + r * K + i, dl * iv)
     if K == 49:
         i_step = r * K + 48
         a_step = tl.load(C + i_step)
@@ -152,6 +174,12 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
         radial += tl.load(Z + i_step) * dl_step
         tl.store(DZ + i_step, dz_step)
         tl.store(G + i_step, dl_step * inv)
+        if ZV is not None:
+            radial_v += tl.load(ZV + i_step) * dl_step
+            tl.store(GV + i_step, dl_step * iv)
+    if ZV is not None:
+        # SoftRMSNorm has the same radial derivative with the softened inverse.
+        tl.store(DM + off, dm - v * ((radial_v / 1536) * iv * iv * iv), live)
     tl.store(DH0 + off, dh - h * ((radial / 1536) * inv * inv * inv), live)
 
 
@@ -195,9 +223,7 @@ def _history_vjp(Delta, PrevV, DM, Prev, DV, DP, DDelta):
 
 
 @triton.jit
-def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
-    r = tl.program_id(1) * R + tl.arange(0, R)
-    col = tl.program_id(0) * D + tl.arange(0, D)
+def _gate_dx(G, W, r, col, N, K: tl.constexpr):
     k = tl.arange(0, 64 if K >= 48 else 16)
     z = tl.load(G + r[:, None] * K + k[None, :], (r[:, None] < N) & (k[None, :] < K), 0.)
     hi = z.to(tl.bfloat16)
@@ -205,7 +231,15 @@ def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl
     p = W + k[:, None] * 1536 + col[None, :]
     a = tl.load(p, k[:, None] < K, 0.)
     b = tl.load(p + K * 1536, k[:, None] < K, 0.)
-    grad = tl.dot(hi, a, tl.dot(lo, a, tl.dot(hi, b)))
+    return tl.dot(hi, a, tl.dot(lo, a, tl.dot(hi, b)))
+
+
+@triton.jit
+def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl.constexpr,
+               R: tl.constexpr, D: tl.constexpr, GV=None, WV=None, AV=None, DVelocity=None):
+    r = tl.program_id(1) * R + tl.arange(0, R)
+    col = tl.program_id(0) * D + tl.arange(0, D)
+    grad = _gate_dx(G, W, r, col, N, K)
     off = r[:, None] * 1536 + col[None, :]
     mask = r[:, None] < N
     grad += tl.load(DH0 + off, mask, 0.)
@@ -213,8 +247,15 @@ def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl
         grad = _bf(grad) + tl.load(AH + off, mask, 0.).to(tl.float32)
     grad = _bf(grad)
     tl.store(DH + off, grad, mask)
+    if GV is not None:
+        dm = _gate_dx(GV, WV, r, col, N, K) + tl.load(DM + off, mask, 0.)
+        if AV is not None:
+            dm = _bf(dm) + tl.load(AV + off, mask, 0.).to(tl.float32)
+        dm = _bf(dm)
+        tl.store(DVelocity + off, dm, mask)
     if DU is not None:
-        dm = tl.load(DM + off, mask, 0.).to(tl.float32)
+        if GV is None:
+            dm = tl.load(DM + off, mask, 0.).to(tl.float32)
         # A 64-column tile spans at most two of the 96-channel groups.
         base = tl.program_id(0) * D // 96
         eta0 = tl.load(Prev + r * P + 32 + base, r < N, 0.)
@@ -232,6 +273,24 @@ def _propagate(G, W, DH0, AH, DM, Prev, DH, DU, U, DA, N, P: tl.constexpr, K: tl
 
 
 @triton.jit
+def _write_vjp(DM, V, U, Prev, DV, DP):
+    # Both signed reading and the gate projection contribute to DM.
+    r = tl.program_id(0)
+    g = tl.arange(0, 16)
+    j = tl.arange(0, 128)
+    off = (r * 16 + g[:, None]) * 96 + j[None, :]
+    live = j[None, :] < 96
+    dm = tl.load(DM + off, live, 0.).to(tl.float32)
+    old_v = tl.load(V + off, live, 0.).to(tl.float32)
+    u = tl.load(U + off, live, 0.).to(tl.float32) * tl.load(Prev + r * 49 + 48)
+    beta = tl.load(Prev + r * 49 + 16 + g)
+    tl.store(DV + off, beta[:, None] * dm, live)
+    tl.store(DP + r * 49 + g, 0.)
+    tl.store(DP + r * 49 + 16 + g, tl.sum(dm * old_v, 1))
+    tl.store(DP + r * 49 + 32 + g, tl.sum(dm * u, 1))
+
+
+@triton.jit
 def _step_grad(DA, DP, N):
     row = tl.program_id(0) * 32 + tl.arange(0, 32)
     col = tl.arange(0, 32)
@@ -240,7 +299,7 @@ def _step_grad(DA, DP, N):
 
 
 @triton.jit
-def _partials(H, DZ, Stats, DW, N, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
+def _partials(H, DZ, Stats, DW, N, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr, INV: tl.constexpr = 0):
     d = tl.program_id(0) * D + tl.arange(0, D)
     B: tl.constexpr = 64 if K >= 48 else 16
     k = tl.arange(0, B)
@@ -248,7 +307,7 @@ def _partials(H, DZ, Stats, DW, N, K: tl.constexpr, R: tl.constexpr, D: tl.const
     for n in range(0, 512, R):
         r = tl.program_id(1) * 512 + n + tl.arange(0, R)
         h = tl.load(H + r[:, None] * 1536 + d[None, :], r[:, None] < N, 0.)
-        inv = tl.load(Stats + 4 * r, r < N, 0.)
+        inv = tl.load(Stats + 4 * r + INV, r < N, 0.)
         z = tl.load(DZ + r[:, None] * K + k[None, :], (r[:, None] < N) & (k[None, :] < K), 0.)
         z *= inv[:, None]
         hi = z.to(tl.bfloat16)
@@ -271,12 +330,15 @@ def _finish(Partial, W, S, DW, DS, NS, K: tl.constexpr, BLOCK: tl.constexpr):
 
 class Boundary(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, u, prev, w, bias, scales, delta=None):
+    def forward(ctx, h, v, u, prev, w, bias, scales, delta=None, wv=None):
         ctx.set_materialize_grads(False)
         k, d = w.shape
         n = h.numel() // d
         p = prev.size(-1) if prev is not None else 0
-        v = v.contiguous()
+        # The first token state is identically zero. Its velocity projection
+        # and its weight derivative are identically zero as well.
+        ctx.initial = v is None
+        v = torch.zeros_like(h) if ctx.initial else v.contiguous()
         u = u.contiguous() if u is not None else None
         h = h.contiguous()
         y = h if u is None else torch.empty_like(h)
@@ -290,18 +352,25 @@ class Boundary(torch.autograd.Function):
         stats = z.new_empty((n, 4))
         # Keep the same RMS reduction layout at identity. Fusing its reductions
         # into the tensor-core tile changes the rounding of the signed read.
+        zv = pair_v = None
         read_v, update = v, u
+        if wv is not None and not ctx.initial:
+            pair_v, zv = torch.empty_like(pair), torch.empty_like(z)
+            _split[(k * 3,)](wv, pair_v, k * d)
+            _add_project[(triton.cdiv(n, 64),)](v, u, prev, pair_v, m, zv, n, p, k, 64, 64, True,
+                                                num_warps=4, num_stages=3)
+            read_v, update = m, None
         if delta is not None:
             _history[(n,)](delta, v, u, prev, m, num_warps=4)
             read_v, update = m, None
         _read[(n,)](y, read_v, update, prev, z, bias, scales, m, q, c, stats, p, k,
-                    GATE_EPS, TAU**2, num_warps=4)
-        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats, z, delta)
+                    GATE_EPS, TAU**2, zv, num_warps=4)
+        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats, z, delta, wv, pair_v, zv)
         return y, m, q, c
 
     @staticmethod
     def backward(ctx, ah, av, dq, dc):
-        y, m, u, prev, old_v, w, pair, scales, c, stats, z, delta = ctx.saved_tensors
+        y, m, u, prev, old_v, w, pair, scales, c, stats, z, delta, wv, pair_v, zv = ctx.saved_tensors
         n, k = stats.size(0), w.size(0)
         p = prev.size(-1) if prev is not None else 0
         dh = torch.empty_like(y)
@@ -313,9 +382,11 @@ class Boundary(torch.autograd.Function):
         dc = dc.contiguous() if dc is not None else None
         ah = ah.contiguous() if ah is not None else None
         av = av.contiguous() if av is not None else None
+        gv = torch.empty_like(g) if zv is not None else None
+        dm0 = torch.empty_like(dh0) if zv is not None else dm
         direct_v = old_v if delta is None else None
-        _adjoint[(n,)](y, m, c, scales, z, stats, dq, dc, av, direct_v, u, prev, dv, dp, dh0, dm, dz, g, p, k,
-                       num_warps=2)
+        _adjoint[(n,)](y, m, c, scales, z, stats, dq, dc, av, direct_v, u, prev, dv, dp, dh0, dm0,
+                       dz, g, p, k, zv, gv, num_warps=2)
         parts = None
         if delta is not None:
             # One warp per token. Keep this product separate from the register-heavy
@@ -323,8 +394,10 @@ class Boundary(torch.autograd.Function):
             parts = delta.new_empty(n, 16, 16)
             _history_vjp[(n,)](delta, old_v, dm, prev, dv, dp, parts, num_warps=1)
         da = z.new_empty((n, 24)) if p == 49 else None
-        _propagate[(24, triton.cdiv(n, 64))](g, pair, dh0, ah, dm, prev, dh, du, u, da,
-                                            n, p, k, 64, 64, num_warps=4)
+        _propagate[(24, triton.cdiv(n, 64))](g, pair, dh0, ah, dm0, prev, dh, du, u, da, n, p, k, 64, 64,
+                                            gv, pair_v, av, dm if u is not None else dv, num_warps=4)
+        if gv is not None and u is not None:
+            _write_vjp[(n,)](dm, old_v, u, prev, dv, dp, num_warps=2)
         if p == 49:
             _step_grad[(triton.cdiv(n, 32),)](da, dp, n)
         splits = triton.cdiv(n, 512)
@@ -333,7 +406,17 @@ class Boundary(torch.autograd.Function):
         dw = torch.empty_like(w)
         temp = z.new_empty((k, 12))
         _finish[(k, 12)](partial, w, scales, dw, temp, splits, k, triton.next_power_of_2(splits), num_warps=4)
+        dwv = None
+        if wv is not None:
+            if ctx.initial:
+                dwv = torch.zeros_like(wv)
+            else:
+                dwv, temp_v = torch.empty_like(wv), torch.empty_like(temp)
+                _partials[(12, splits)](m, dz, stats, partial, n, k, 32, 128, 2, num_warps=4, num_stages=3)
+                _finish[(k, 12)](partial, wv, scales, dwv, temp_v, splits, k, triton.next_power_of_2(splits), num_warps=4)
+                temp += temp_v
         ds = temp[:k // 16 * 16].view(k // 16, -1).sum(1)
         if k == 49:
             ds = torch.cat((ds, temp[48:].sum(1)))
-        return dh, dv, du, dp, dw, dz.sum(0), ds, parts.sum(0) if parts is not None else None
+        ddelta = parts.sum(0) if parts is not None else None
+        return dh, None if ctx.initial else dv, du, dp, dw, dz.sum(0), ds, ddelta, dwv
