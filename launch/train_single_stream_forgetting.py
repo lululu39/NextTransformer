@@ -7,6 +7,7 @@ import torch.distributed as dist
 from nexttransformer.runtime.files import atomic_json
 
 BINS = 1000
+CHANNEL_READ = "single_stream_r16_dual_step_read"
 DUAL_STEP = ("single_stream_g16_dual_step", "single_stream_g16_dual_step_read")
 
 
@@ -41,7 +42,17 @@ def _measure_channels(model, evaluate, pending, *args, **kwargs):
     sites = model.residual_maps
     if model.config.width % 16 or BINS != 1000:
         raise ValueError("Channel logging expects 16 equal slices and 1,000 histogram bins")
-    histograms = [GateHistograms(len(sites), kwargs["device"], BINS, groups=16) for _ in range(2)]
+    with_read = model.config.method == CHANNEL_READ
+    keys = ("beta", "eta", "mu") if with_read else ("beta", "alpha")
+    histograms = [GateHistograms(len(sites), kwargs["device"], BINS, groups=16) for _ in keys]
+    hooks = []
+    if with_read:
+        steps = GateHistograms(len(sites), kwargs["device"], BINS, groups=1, limit=2.)
+
+        def capture(i, module, inputs, outputs):
+            steps.observe(i, outputs[1][..., 48:].contiguous())
+
+        hooks = [site.register_forward_hook(partial(capture, i)) for i, site in enumerate(sites)]
     for i, site in enumerate(sites):
         site.statistics = tuple((h.counts[i], h.moments[i], h.low[i], h.high[i]) for h in histograms)
     try:
@@ -49,11 +60,15 @@ def _measure_channels(model, evaluate, pending, *args, **kwargs):
     finally:
         for site in sites:
             site.statistics = None
+        for hook in hooks:
+            hook.remove()
+    if with_read:
+        pending["alpha"] = steps.finish(result["input_tokens"], kwargs["world"])
     elements = result["input_tokens"] * (model.config.width // 16)
-    for key, h in zip(("beta", "alpha"), histograms, strict=True):
+    for key, h in zip(keys, histograms, strict=True):
         # Each rank fits int32. The global total for a 96-channel slice exceeds it.
         h.counts = h.counts.long()
-        if key == "alpha":
+        if key != "beta":
             h.moments[..., 0].mul_(2)
             h.moments[..., 1].mul_(4)
             h.low.mul_(2)
@@ -118,7 +133,7 @@ def install(trainer):
             return result
         if method in ("velres_simple_g16", "velres_simple_g16_alpha") and kwargs.get("split", "val") == "val":
             return _measure_velocity(model, evaluate, pending, *args, **kwargs)
-        if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda") and kwargs.get("split", "val") == "val":
+        if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda", CHANNEL_READ) and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         velocity = method == "velres_dual_g16"
         grouped_read = method == "single_stream_g16_dual_step_read"
@@ -199,11 +214,11 @@ def install(trainer):
                 data = {}
                 for kind, records in pending.items():
                     two = (kind == "alpha" and self.model_config.method != "velres_dual_g16"
-                           or kind == "eta" and self.model_config.method in DUAL_STEP)
+                           or kind == "eta" and self.model_config.method in (*DUAL_STEP, CHANNEL_READ))
                     limit = 2. if two else 1.
                     lower = 0.
                     if kind == "mu":
-                        lower = 0. if self.model_config.method == "single_stream_g16_dual_step_read" else -2.
+                        lower = 0. if self.model_config.method in ("single_stream_g16_dual_step_read", CHANNEL_READ) else -2.
                         limit = 2.
                     path = self.path.parent / kind / f"step_{step:08d}.json"
                     atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
