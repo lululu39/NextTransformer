@@ -11,6 +11,7 @@ from pathlib import Path
 
 import torch
 
+from nexttransformer.checks.validate import source_hash as reference_source_hash
 from nexttransformer.methods.single_stream_r16_dual_step_read import broadcast_matrix
 from nexttransformer.models.lm import build_model
 from nexttransformer.models.native.config import NativeTrainConfig
@@ -120,7 +121,8 @@ def convert(parent, dest, *, parent_run):
                    parent_software=state["software"], inherited_prefix=True,
                    reset_adam=["up_beta", "up_eta", "up_mu", "bias_beta", "bias_eta", "bias_mu"])
     # Retain the runtime and accelerator requirements; record both source identities.
-    software = dict(state["software"], git_commit=native["commit"], native_source_sha256=native["sha256"])
+    software = dict(state["software"], git_commit=native["commit"], native_source_sha256=native["sha256"],
+                    reference_source_hash=reference_source_hash())
     converted = dict(old, model=weights, model_config=asdict(config),
                      state=dict(state, software=software, model_hash=config.fingerprint, fork=lineage))
     dest.mkdir(parents=True)
