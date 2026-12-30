@@ -1,0 +1,8 @@
+{
+  "name": "single_stream_g16_orthogonal",
+  "title": "Single-stream grouped gates with Cayley mixing and four learned scales",
+  "family": "residual",
+  "options": {"groups": 16},
+  "shell": {"layers": 23, "mlp_width": 6144, "window_pattern": "L"},
+  "layer_multiple": 1
+}

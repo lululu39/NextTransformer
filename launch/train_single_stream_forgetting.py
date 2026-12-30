@@ -8,7 +8,9 @@ from nexttransformer.runtime.files import atomic_json
 
 BINS = 1000
 CHANNEL_READ = "single_stream_r16_dual_step_read"
-DUAL_STEP = ("single_stream_g16_dual_step", "single_stream_g16_dual_step_read")
+ORTHOGONAL = "single_stream_g16_orthogonal"
+GROUPED_READ = ("single_stream_g16_dual_step_read", ORTHOGONAL)
+DUAL_STEP = ("single_stream_g16_dual_step", *GROUPED_READ)
 
 
 def summarize(values, world):
@@ -116,6 +118,7 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
 def install(trainer):
     evaluate = trainer.evaluate_bpb
     pending = {}
+    rotations = {}
 
     def measured(model, *args, **kwargs):
         method = model.config.method
@@ -136,7 +139,7 @@ def install(trainer):
         if method in ("single_stream_lr16", "single_stream_lr64", "single_stream_lr64_kda", CHANNEL_READ) and kwargs.get("split", "val") == "val":
             return _measure_channels(model, evaluate, pending, *args, **kwargs)
         velocity = method == "velres_dual_g16"
-        grouped_read = method == "single_stream_g16_dual_step_read"
+        grouped_read = method in GROUPED_READ
         extra_step = method in DUAL_STEP
         has_alpha = velocity or extra_step or method in ("single_stream_g16_alpha", "single_stream_g16_dual", "single_stream_g16_dual_alpha05",
                                            "single_stream_g32", "single_stream_g64")
@@ -151,21 +154,26 @@ def install(trainer):
         if grouped:
             from launch.alternating_g16_stats import GateHistograms
             groups = {"alternating_g16": 8, "single_stream_g32": 32, "single_stream_g64": 64}.get(method, 16)
-            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=groups)
+            if method == ORTHOGONAL:
+                groups = model.config.option("groups")
+            hist = GateHistograms(len(sites), kwargs["device"], BINS, groups=groups,
+                                  alternating=method == "alternating_g16")
             if has_alpha:
                 write_groups = 1 if method == "single_stream_g16_alpha" else groups
                 alpha_limit = 1. if velocity else 2.
-                writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=write_groups, limit=alpha_limit)
+                writes = GateHistograms(len(sites), kwargs["device"], BINS, groups=write_groups, limit=alpha_limit,
+                                        alternating=False)
 
                 if grouped_read:
-                    reads = GateHistograms(len(sites), kwargs["device"], BINS, groups=16, limit=2.)
+                    reads = GateHistograms(len(sites), kwargs["device"], BINS, groups=groups, limit=2.,
+                                           alternating=False)
                 if extra_step:
                     steps = GateHistograms(len(sites), kwargs["device"], BINS, groups=1, limit=2.)
 
                 def capture(i, module, inputs, outputs):
                     if extra_step:
                         if grouped_read:
-                            beta, write, mu, alpha = outputs[1].split((16, 16, 16, 1), -1)
+                            beta, write, mu, alpha = outputs[1].split((groups, groups, groups, 1), -1)
                             reads.observe(i, mu.contiguous())
                         else:
                             beta, write, alpha = outputs[1]
@@ -192,6 +200,8 @@ def install(trainer):
         finally:
             for hook in hooks:
                 hook.remove()
+        if method == ORTHOGONAL and kwargs["rank"] == 0:
+            rotations.update(model.residual_maps.diagnostics())
         if grouped_read:
             pending["mu"] = reads.finish(tokens, world)
         if grouped:
@@ -212,13 +222,20 @@ def install(trainer):
             if pending and event["event"] == "validation":
                 step = event["step"]
                 data = {}
+                if rotations:
+                    atomic_json(self.path.parent / "rotation" / f"step_{step:08d}.json",
+                                dict(step=step, sites=rotations))
+                    for name, item in rotations.items():
+                        for key, value in item.items():
+                            data[f"rotation/{name}/{key}"] = value
+                    rotations.clear()
                 for kind, records in pending.items():
                     two = (kind == "alpha" and self.model_config.method != "velres_dual_g16"
                            or kind == "eta" and self.model_config.method in (*DUAL_STEP, CHANNEL_READ))
                     limit = 2. if two else 1.
                     lower = 0.
                     if kind == "mu":
-                        lower = 0. if self.model_config.method in ("single_stream_g16_dual_step_read", CHANNEL_READ) else -2.
+                        lower = 0. if self.model_config.method in (*GROUPED_READ, CHANNEL_READ) else -2.
                         limit = 2.
                     path = self.path.parent / kind / f"step_{step:08d}.json"
                     atomic_json(path, dict(step=step, tokens=event["input_tokens"], bins=BINS,
@@ -233,7 +250,7 @@ def install(trainer):
                         bins = np.asarray(record["counts"]).reshape(-1, 2).sum(1)
                         data[f"{kind}/{name}"] = wandb.Histogram(np_histogram=(bins, edges))
                         data[f"{kind}_mean/{name}"] = record["mean"]
-                if data:
+                if data and self.run is not None:
                     self.run.log(data, commit=False)
                 pending.clear()
             super().log(event)
