@@ -57,3 +57,28 @@ mode, and `simplehc_fast`. Restore all eight data cursors, optimizer states
 and RNGs. Use the original 46,875-step schedule through update 24,000
 (25,165,824,000 input tokens). Full CORE-22 runs at steps 16,000 and
 24,000. The original MoE VelRes job follows this extension.
+
+## Full continuation queued December 31
+
+[VelRes-Sum](2026-12-31-velres-simple-g16-alpha-sum.md) is the current
+job. Its successor is the [two-stream Fast run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a3f125f8).
+The earlier segment was interrupted at step 11,000 with validation BPB
+0.772089301. The completion manifest for step 11,000, all nine payload
+checksums, the local tracker and the online W&B step agree. The last
+clean segment status still reports 8,000. The controller explicitly
+selects the newer complete checkpoint.
+
+The first resumed update is 11,001. The target is 46,875, leaving
+35,875 updates (37,617,664,000 tokens). Keep the [original training
+revision and dependency lock](https://github.com/lululu39/NextTransformer/tree/18123e46acc08b7c70628d0811f9f194d59d7d9a),
+seed 42, BF16, FA3, research mode, and exactly `--speedups simplehc_fast`.
+Each of the eight ranks restores its RNG and optimizer shard and its
+704,000-row data cursor. The global sequence cursor is 5,632,000.
+The original data order, 2,048-token context, global batch of 1,048,576
+tokens and Muon/AdamW schedule continue. Remaining CORE-22 milestones
+are 16K, 24K, 32K, 40K and the endpoint. The previous 24K stopping
+condition is removed. This queue ends after SimpleHC.
+
+The controller was registered at 21:36 Beijing time and waits for the
+predecessor to exit and the eight assigned GPUs to be handed over.
+Actual rank restoration and W&B resume are checked at startup.
