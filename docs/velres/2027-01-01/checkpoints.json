@@ -1,0 +1,123 @@
+{
+  "residual_standard": {
+    "name": "residual_standard",
+    "step": 46875,
+    "repo": "NextTransformer/Standard-Residual-49B-Tokens",
+    "revision": "0cc8d72e140914b49e4c4dcdceebb448d2256a23",
+    "method": "residual_standard",
+    "ffn": 6144
+  },
+  "hc": {
+    "name": "hc",
+    "step": 46875,
+    "repo": "NextTransformer/HC-49B-Tokens",
+    "revision": "f6f62729aa2ac8c334c1451d9daca5bdc42ea811",
+    "method": "hc",
+    "ffn": 6144
+  },
+  "mhc": {
+    "name": "mhc",
+    "step": 46875,
+    "repo": "NextTransformer/mHC-49B-Tokens",
+    "revision": "3960f498f37050e024a8c5c762da26b857d68e93",
+    "method": "mhc",
+    "ffn": 6016
+  },
+  "simplehc": {
+    "name": "simplehc",
+    "step": 46875,
+    "repo": "NextTransformer/SimpleHC-49B-Tokens",
+    "revision": "f19a42e261b01a84775116f4136265002f28665a",
+    "method": "simplehc",
+    "ffn": 6144
+  },
+  "attnres": {
+    "name": "attnres",
+    "step": 46875,
+    "repo": "NextTransformer/AttnRes-49B-Tokens",
+    "revision": "8ec27290944614e97ed8f1f1a9ef357eb931fed9",
+    "method": "attnres",
+    "ffn": 6144
+  },
+  "sum": {
+    "name": "sum",
+    "step": 46875,
+    "run": "4dea6de6",
+    "commit": "4ebee99e86bcb7fe80a04e68f2d371bef2ebc9bb",
+    "hash": "cb5a121cab76bd3c6d2d74e80f699063303bc817652d93395ce43d2800f3df7f",
+    "method": "velres_simple_g16_alpha_sum",
+    "ffn": 6144
+  },
+  "signed": {
+    "name": "signed",
+    "step": 46875,
+    "run": "bc249029",
+    "commit": "c6de49ee23451a094e6c36321e01048585fce917",
+    "hash": "8274574d839c2738b1b0d17da865e7abfb864db38a3a341ec07b7a95f7ed0bcc",
+    "method": "velres_signed",
+    "ffn": 6144
+  },
+  "delta": {
+    "name": "delta",
+    "step": 46875,
+    "run": "214ba14f",
+    "commit": "ac3381598987c2d170be6550bc79bc5126999206",
+    "hash": "c238071416fe859390d8a81b19fcaf473d6ad6944133c2440c8d9f493d1b7be4",
+    "method": "memres_d_four_band",
+    "ffn": 6144
+  },
+  "chord": {
+    "name": "chord",
+    "step": 46875,
+    "run": "61fdbef5",
+    "commit": "2ad650e7ad717aad15e3b004d4ff757dd180d925",
+    "hash": "7235ae09ef18aac70f9e6e7428034d3ab9e54c9802bd15088c67db043c26fff5",
+    "method": "chordres_update_soft_force",
+    "ffn": 6144
+  },
+  "mh_chord": {
+    "name": "mh_chord",
+    "step": 46875,
+    "run": "58c270d6",
+    "commit": "5c50c0be7b46cf4d73ce35d8858094e20758377c",
+    "hash": "5bf02f799ed04a70f361bbe1b10c0ed91408cce4d069ba05ff5447e2d338daf9",
+    "method": "chordres_channel_groups4_beta_ladder",
+    "ffn": 6144
+  },
+  "flat": {
+    "name": "flat",
+    "step": 46875,
+    "run": "e3cd477b",
+    "commit": "e53436e50c035f33c214995bfa4c546e175f6c65",
+    "hash": "627b93069507d7ad0948045375c9ed39f8b07339be57c2936fc435e99044e03e",
+    "method": "chordres_flat",
+    "ffn": 6144
+  },
+  "simple2-20000": {
+    "name": "simple2",
+    "step": 20000,
+    "run": "a3f125f8",
+    "commit": "18123e46acc08b7c70628d0811f9f194d59d7d9a",
+    "hash": "bcf833b34f579fd04c8e34084b339aceaf3b66920b4902d7cfc10c694ebf206d",
+    "method": "simplehc",
+    "ffn": 6144
+  },
+  "momentum-20000": {
+    "name": "momentum",
+    "step": 20000,
+    "run": "a1023078",
+    "commit": "649713d57002b2c65d7f3c4d87e7741ec4b91545",
+    "hash": "fe21ee5b0b0298ebdf306cd01b19d009ae775185a386ab68040370968b259955",
+    "method": "memres_g16_momentum",
+    "ffn": 6144
+  },
+  "sum-20000": {
+    "name": "sum",
+    "step": 20000,
+    "run": "4dea6de6",
+    "commit": "4ebee99e86bcb7fe80a04e68f2d371bef2ebc9bb",
+    "hash": "5a52929c91fa4e37c46fc2791dc05f59bbab0edb3d639e390e1e518a9a66728a",
+    "method": "velres_simple_g16_alpha_sum",
+    "ffn": 6144
+  }
+}
