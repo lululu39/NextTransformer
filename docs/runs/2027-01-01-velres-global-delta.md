@@ -52,6 +52,6 @@ Start a fresh segment with seed 42, the same dependency lock, ClimbMix sequence
 order, 2,048 context, eight H100s, BF16, FA3, eight sequences per device and
 eight accumulation rounds. Keep the parent Muon and auxiliary AdamW recipe,
 readout speedup and full 46,875-step LR schedule. Track BPB and gate distributions
-every 250 updates, stopping after validation at step 2,000 (2,097,152,000 tokens).
+every 250 updates, through step 8,000 (8,388,608,000 tokens).
 Run the full scheduled CORE-22 evaluation at 8,000 updates and save the
 complete continuation state before stopping.
