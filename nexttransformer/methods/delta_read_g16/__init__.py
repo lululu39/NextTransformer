@@ -18,7 +18,7 @@ def init(model):
     nn.init.uniform_(model.transformer.h[0].attn.c_proj.weight, -bound, bound)
 
 
-def reference_read(h, m, weight, bias, scales):
+def reference_read(h, m, weight, bias, scales, *, coupled=True):
     x, v = h.to(weight.dtype), m.to(weight.dtype)
     gates_in = (x * (x.square().mean(-1, True) + GATE_EPS).rsqrt()
                 + v * (v.square().mean(-1, True) + TAU**2).rsqrt())
@@ -28,9 +28,12 @@ def reference_read(h, m, weight, bias, scales):
     strength = 1.
     if weight.size(0) == 3 * GROUPS + 1:
         beta, eta, fraction, alpha = gates.split((GROUPS, GROUPS, GROUPS, 1), -1)
-        # Guard the two finite-precision sigmoid endpoints to keep lambda < beta.
-        beta = beta.clamp_min(2. * torch.finfo(beta.dtype).tiny)
-        strength = beta * fraction.clamp_max(1. - torch.finfo(beta.dtype).eps / 2)
+        if coupled:
+            # Guard the two finite-precision sigmoid endpoints to keep lambda < beta.
+            beta = beta.clamp_min(2. * torch.finfo(beta.dtype).tiny)
+            strength = beta * fraction.clamp_max(1. - torch.finfo(beta.dtype).eps / 2)
+        else:
+            strength = fraction
         gates = torch.cat((beta, eta, strength, 2 * alpha), -1)
         strength = strength.unsqueeze(-1)
     else:
@@ -52,6 +55,7 @@ def reference_write(h, m, force, q, gates):
 
 class DeltaReadSite(SumSite):
     soft_projection = False
+    coupled = True
 
     def __init__(self, width, *, readout=False, scalar_step=True, velocity_gates=False):
         if readout:
@@ -68,7 +72,7 @@ class DeltaReadSite(SumSite):
 
     def boundary(self, h, m, force=None, q=None, gates=None):
         from .kernels import DeltaBoundary
-        return DeltaBoundary.apply(h, m, force, q, gates, self.token_weight, self.bias, self.mix_scales)
+        return DeltaBoundary.apply(h, m, force, q, gates, self.token_weight, self.bias, self.mix_scales, self.coupled)
 
     def forward(self, h, memory, *, for_write=False):
         if isinstance(memory, Prepared) or not self.scalar_step:
@@ -76,7 +80,8 @@ class DeltaReadSite(SumSite):
         if h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
             h, memory, q, gates = self.boundary(h, memory)
         else:
-            q, gates = reference_read(h, memory, self.token_weight, self.bias, self.mix_scales)
+            q, gates = reference_read(h, memory, self.token_weight, self.bias, self.mix_scales,
+                                      coupled=self.coupled)
         return (q, gates, h, memory) if for_write else (q, gates)
 
     def step(self, h, memory, branch, *args, next_site):

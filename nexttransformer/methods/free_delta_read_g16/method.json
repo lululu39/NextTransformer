@@ -1,0 +1,12 @@
+{
+  "name": "free_delta_read_g16",
+  "family": "residual",
+  "title": "G16 Soft Delta Read with independent projection gates",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

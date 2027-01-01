@@ -87,12 +87,12 @@
     "status": "theoretical_preflight_passed",
     "formula_version": "reference-aten-math-v2",
     "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
-    "method_source_hash": "11cd0f4f470892589f50c45f46a7316b1bdd53681732d3dee44d684209b1596e",
+    "method_source_hash": "bb931826e8b44a999951585f045635b95d93c74d517ea501b031c85398432ff4",
     "torch": "2.9.1+cu128",
     "dense_flops_per_token": 4672398325.44785,
     "flops_per_token": 4699380873.047874,
     "relative_error": 0.0057748817032712285,
     "cumulative_run_audit": "not_run",
-    "cost_record": "../../evidence/costs/soft-delta-read-g16-20270102/soft_delta_read_g16.json"
+    "cost_record": "../../evidence/costs/free-delta-read-g16-20270102/soft_delta_read_g16.json"
   }
 }

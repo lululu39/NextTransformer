@@ -1,0 +1,41 @@
+{
+  "created_at": "2027-01-01T18:30:10.848970+00:00",
+  "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
+  "formula_version": "reference-aten-math-v2",
+  "torch": "2.9.1+cu128",
+  "rows": [
+    {
+      "method": "delta_read_g16",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1358168465,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4692583207.944386,
+      "relative_error": 0.004320026053129977,
+      "elapsed_seconds": 8.273000221932307
+    },
+    {
+      "method": "free_delta_read_g16",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359299743,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4699376457.047874,
+      "relative_error": 0.00577393657837133,
+      "elapsed_seconds": 8.376469557872042
+    },
+    {
+      "method": "soft_delta_read_g16",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359299743,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4699380873.047874,
+      "relative_error": 0.0057748817032712285,
+      "elapsed_seconds": 8.360430045053363
+    }
+  ]
+}

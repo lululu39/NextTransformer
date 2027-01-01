@@ -86,7 +86,7 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
 
     sites = model.residual_maps
     device = kwargs["device"]
-    soft_read = model.config.method == "soft_delta_read_g16"
+    soft_read = model.config.method in ("soft_delta_read_g16", "free_delta_read_g16")
     terminal_only = soft_read or model.config.method == "delta_read_g16"
     reads = GateHistograms(1 if terminal_only else len(sites), device, BINS, groups=16, lower=-2., limit=2.)
     beta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
@@ -150,6 +150,7 @@ def install(trainer):
                       "velres_simple_g16_alpha_sum_lambda",
                       "velres_simple_g16_alpha_sum_lambda_depth", "velres_simple_g16_alpha_sum_lambda_005",
                       "velres_sum_global_delta", "velres_sum_group_delta", "delta_read_g16", "soft_delta_read_g16",
+                      "free_delta_read_g16",
                       VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
             result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
             if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:

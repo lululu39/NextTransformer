@@ -70,7 +70,7 @@ def _controls(Z, Bias, S, C, DC, DZ, G, N, BWD: tl.constexpr):
 
 
 @triton.jit
-def _soft_read(Y, V, Stats, Z, Bias, S, C, Q, DQ, DC, DZ, G, BWD: tl.constexpr):
+def _soft_read(Y, V, Stats, Z, Bias, S, C, Q, DQ, DC, DZ, G, BWD: tl.constexpr, COUPLED: tl.constexpr):
     r = tl.program_id(0)
     g = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -83,10 +83,14 @@ def _soft_read(Y, V, Stats, Z, Bias, S, C, Q, DQ, DC, DZ, G, BWD: tl.constexpr):
     a = r * 49 + 48
     sb, se, sl, sa = tl.load(S), tl.load(S + 1), tl.load(S + 2), tl.load(S + 3)
     if not BWD:
-        beta = tl.maximum(tl.sigmoid(tl.load(Z + i) * sb + tl.load(Bias + g)), 2.3509887e-38)
+        beta = tl.sigmoid(tl.load(Z + i) * sb + tl.load(Bias + g))
         eta = tl.sigmoid(tl.load(Z + i + 16) * se + tl.load(Bias + 16 + g))
         fraction = tl.sigmoid(tl.load(Z + i + 32) * sl + tl.load(Bias + 32 + g))
-        lam = beta * tl.minimum(fraction, 0.9999999403953552)
+        if COUPLED:
+            beta = tl.maximum(beta, 2.3509887e-38)
+            lam = beta * tl.minimum(fraction, 0.9999999403953552)
+        else:
+            lam = fraction
         alpha = 2. * tl.sigmoid(tl.load(Z + a) * sa + tl.load(Bias + 48))
         tl.store(C + i, beta)
         tl.store(C + i + 16, eta)
@@ -107,10 +111,14 @@ def _soft_read(Y, V, Stats, Z, Bias, S, C, Q, DQ, DC, DZ, G, BWD: tl.constexpr):
         dq = tl.load(DQ + off, live, 0.).to(tl.float32)
         du = tl.abs(inv) * (dq - tl.where(inv > 0., q * (tl.sum(q * dq) / 1536), 0.))
         dl = tl.load(DC + i + 32) - ratio * tl.sum(du * m, 1)
-        # Both loss paths through beta are active: retention and the soft read.
-        db = (tl.load(DC + i) * beta + dl * lam) * (1. - beta)
+        db = tl.load(DC + i) * beta
         de = tl.load(DC + i + 16) * eta * (1. - eta)
-        dl = dl * lam * (1. - lam / beta)
+        if COUPLED:
+            db = db + dl * lam
+            dl = dl * lam * (1. - lam / beta)
+        else:
+            dl = dl * lam * (1. - lam)
+        db *= 1. - beta
         da = tl.load(DC + a) * alpha * (1. - .5 * alpha)
         tl.store(DZ + i, db)
         tl.store(DZ + i + 16, de)
@@ -187,7 +195,8 @@ def _backward(Y, V, Stats, DX, DQ, C, AH, AM, M, F, Q0, Prev, DH, DM, DF, DQ0, D
 
 class DeltaBoundary(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, m, force, q0, prev, w, bias, scales):
+    def forward(ctx, h, m, force, q0, prev, w, bias, scales, coupled=True):
+        ctx.coupled = coupled
         ctx.set_materialize_grads(False)
         h, m = h.contiguous(), m.contiguous()
         k, d = w.shape
@@ -206,7 +215,8 @@ class DeltaBoundary(torch.autograd.Function):
             _read[(n,)](y, v, None, None, z, bias, scales, None, q, c, stats, 0, k, GATE_EPS, TAU**2,
                         SUMMED=True, num_warps=4)
         elif k == 49:
-            _soft_read[(n,)](y, v, stats, z, bias, scales, c, q, None, None, None, None, False, num_warps=4)
+            _soft_read[(n,)](y, v, stats, z, bias, scales, c, q, None, None, None, None, False,
+                             coupled, num_warps=4)
         else:
             _controls[(triton.cdiv(n * 33, 512),)](z, bias, scales, c, None, None, None, n, False)
         ctx.save_for_backward(y, v, m if force is not None else None, force, q0, prev, w, pair, scales, c, stats)
@@ -232,7 +242,8 @@ class DeltaBoundary(torch.autograd.Function):
             if dc is None:
                 dc = torch.zeros_like(c)
             if k == 49:
-                _soft_read[(n,)](y, v, stats, None, None, scales, c, None, dq, dc, dz, g, True, num_warps=4)
+                _soft_read[(n,)](y, v, stats, None, None, scales, c, None, dq, dc, dz, g, True,
+                                 ctx.coupled, num_warps=4)
             else:
                 _controls[(triton.cdiv(n * 33, 512),)](None, None, scales, c, dc, dz, g, n, True)
         dx = y.new_empty(y.shape, dtype=torch.float32)
@@ -245,4 +256,4 @@ class DeltaBoundary(torch.autograd.Function):
         dw, ds = torch.empty_like(w), w.new_empty(k, 12)
         _finish[(k, 12)](parts, w, scales, dw, ds, splits, k, triton.next_power_of_2(splits), num_warps=4)
         grad_scales = torch.stack([part.sum() for part in ds.split(16)])
-        return dh, dm, df, dq0, dp, dw, dz.sum(0), grad_scales
+        return dh, dm, df, dq0, dp, dw, dz.sum(0), grad_scales, None
