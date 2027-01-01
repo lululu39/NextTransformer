@@ -24,7 +24,7 @@ def grouped_product(gate, x):
     return (gate[..., None] * x.unflatten(-1, (GROUPS, -1))).flatten(-2)
 
 
-def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=False):
+def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=False, gate_lambda=None):
     x, m = h.to(weight.dtype), v.to(weight.dtype)
     h2 = x.square().mean(-1, keepdim=True)
     inv = (h2 + GATE_EPS).rsqrt()
@@ -33,7 +33,8 @@ def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=F
     if weight.size(0) == 49:
         scale = torch.cat((scale, scales[3:]))
     if summed:
-        z = F.linear(x * inv + soft, weight)
+        gate_v = soft if gate_lambda is None else gate_lambda * soft
+        z = F.linear(x * inv + gate_v, weight)
     else:
         z = F.linear(x, weight) * inv
         if velocity_weight is not None:
@@ -68,6 +69,8 @@ class GroupedSite(nn.Module):
     """The head reads the same two updated states, with just the 16 signed gates."""
     step = MomentumSite.step
     summed = False
+    channel_mix = False
+    alpha_init = .05
 
     def __init__(self, width, *, readout=False, scalar_step=False, velocity_gates=False):
         super().__init__()
@@ -76,6 +79,7 @@ class GroupedSite(nn.Module):
         rows = families * GROUPS + int(self.scalar_step)
         self.token_weight = nn.Parameter(torch.empty(rows, width))
         self.velocity_weight = nn.Parameter(torch.empty_like(self.token_weight)) if velocity_gates else None
+        self.gate_lambda = nn.Parameter(torch.empty(width)) if self.channel_mix else None
         self.bias = nn.Parameter(torch.empty(rows))
         self.mix_scales = nn.Parameter(torch.empty(families + int(self.scalar_step)))
         self.reset_parameters()
@@ -85,10 +89,12 @@ class GroupedSite(nn.Module):
         self.token_weight.zero_()
         if self.velocity_weight is not None:
             self.velocity_weight.zero_()
+        if self.gate_lambda is not None:
+            self.gate_lambda.fill_(1.)
         self.bias.zero_()
         self.mix_scales.fill_(.01)
         if self.scalar_step:
-            self.bias[48] = math.log(.05 / 1.95)
+            self.bias[48] = math.log(self.alpha_init / (2. - self.alpha_init))
 
     def boundary(self, h, v, u=None, gates=None, delta=None):
         from .kernels import Boundary
@@ -103,7 +109,8 @@ class GroupedSite(nn.Module):
         else:
             v = h.new_zeros((1, 1, h.size(-1))) if memory is None else memory
             q, gates = reference_read(h, v, self.token_weight, self.bias, self.mix_scales,
-                                      self.velocity_weight, summed=self.summed)
+                                      self.velocity_weight, summed=self.summed,
+                                      gate_lambda=self.gate_lambda)
         return (q, gates, h, v) if for_write else (q, gates)
 
     def write(self, h, v, u, gates, next_site=None):

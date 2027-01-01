@@ -254,7 +254,8 @@ def test_summed_gate_reference(readout):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
 @pytest.mark.parametrize("rows", [49, 16])
-def test_summed_projection_boundary(rows):
+@pytest.mark.parametrize("learned_mix", [False, True])
+def test_summed_projection_boundary(rows, learned_mix):
     from nexttransformer.methods.velres_simple_g16_alpha_sum.kernels import SumBoundary
 
     torch.manual_seed(317 + torch.cuda.current_device())
@@ -266,9 +267,11 @@ def test_summed_projection_boundary(rows):
     b = torch.randn(rows, device="cuda") * .3
     s = torch.tensor([.03, -.2, .5, -.02], device="cuda")[:(rows + 15) // 16]
     inputs = tuple(x.requires_grad_() for x in (h, v, f, prev, w, b, s))
+    if learned_mix:
+        inputs += (torch.randn(1536, device="cuda", requires_grad=True),)
     ref = tuple(x.detach().double().requires_grad_() for x in inputs)
     # Sharing one leaf also checks the sum of the two weight gradients.
-    expected = oracle(*ref, wv=ref[4])
+    expected = oracle(*ref[:7], wv=ref[4] * ref[7] if learned_mix else ref[4])
     actual = SumBoundary.apply(*inputs)
     used = (2,) if rows == 16 else (0, 1, 2, 3)
     seeds = [torch.randn_like(value) for value in actual]
@@ -282,3 +285,30 @@ def test_summed_projection_boundary(rows):
         a, b = x.double().flatten(), y.double().flatten()
         assert (a - b).norm() < .01 * b.norm()
         assert F.cosine_similarity(a, b, dim=0) > .9999
+
+
+@pytest.mark.parametrize("readout", [False, True])
+def test_lambda_only_changes_gate_inputs(readout):
+    from nexttransformer.methods.velres_simple_g16_alpha_sum_lambda import LambdaSite
+
+    torch.manual_seed(704)
+    site = LambdaSite(96, scalar_step=True, readout=readout).double()
+    h, v = torch.randn(2, 11, 96, dtype=torch.double)
+    assert (site.gate_lambda == 1).all() and not site.bias.count_nonzero()
+    q0, init = site(h, v)
+    assert not init[:, :16].count_nonzero()
+    if not readout:
+        assert (init[:, 16:48] == .5).all() and (init[:, 48] == 1).all()
+    with torch.no_grad():
+        site.gate_lambda.normal_()
+        site.token_weight.normal_(std=.1)
+        site.mix_scales.uniform_(-.3, .3)
+    q, gates = site(h, v)
+    x = F.rms_norm(h, (96,), eps=1.e-6)
+    m = F.rms_norm(v, (96,), eps=.05**2)
+    scale = site.mix_scales.repeat_interleave(16)[:site.bias.numel()]
+    z = (F.linear(x, site.token_weight) + F.linear(m, site.token_weight * site.gate_lambda)) * scale
+    mu = 2 * torch.tanh(z[:, :16] / 2)
+    expected = mu if readout else torch.cat((mu, z[:, 16:48].sigmoid(), 2 * z[:, 48:].sigmoid()), 1)
+    torch.testing.assert_close(gates, expected)
+    torch.testing.assert_close(q, F.rms_norm(q0 + mu.repeat_interleave(6, -1) * m, (96,), eps=0.))

@@ -36,13 +36,15 @@ def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr):
 
 
 @triton.jit
-def _sum_tile(H, V, Stats, r, d, N):
+def _sum_tile(H, V, Stats, Lambda, r, d, N):
     off = r[:, None] * 1536 + d[None, :]
     live = r < N
     h = tl.load(H + off, live[:, None], 0.).to(tl.float32)
     v = tl.load(V + off, live[:, None], 0.).to(tl.float32)
     inv = tl.load(Stats + 4 * r, live, 0.)
     iv = tl.load(Stats + 4 * r + 2, live, 0.)
+    if Lambda is not None:
+        v *= tl.load(Lambda + d)[None, :]
     return h * inv[:, None] + v * iv[:, None]
 
 
@@ -55,14 +57,14 @@ def _dot(a, hi, lo):
 
 
 @triton.jit
-def _project(H, V, Stats, Pair, Z, N, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
+def _project(H, V, Stats, Lambda, Pair, Z, N, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
     r = tl.program_id(0) * R + tl.arange(0, R)
     B: tl.constexpr = 64 if K == 49 else 16
     k = tl.arange(0, B)
     acc = tl.full((R, B), 0., tl.float32)
     for i in range(0, 1536, D):
         d = i + tl.arange(0, D)
-        x = _sum_tile(H, V, Stats, r, d, N)
+        x = _sum_tile(H, V, Stats, Lambda, r, d, N)
         p = Pair + k[:, None] * 1536 + d[None, :]
         wh = tl.load(p, k[:, None] < K, 0.)
         wl = tl.load(p + K * 1536, k[:, None] < K, 0.)
@@ -71,7 +73,7 @@ def _project(H, V, Stats, Pair, Z, N, K: tl.constexpr, R: tl.constexpr, D: tl.co
 
 
 @triton.jit
-def _grad_w(H, V, Stats, DZ, Parts, N, K: tl.constexpr, R: tl.constexpr):
+def _grad_w(H, V, Stats, Lambda, DZ, Parts, N, K: tl.constexpr, R: tl.constexpr):
     d = tl.program_id(0) * 128 + tl.arange(0, 128)
     block = tl.program_id(1)
     B: tl.constexpr = 64 if K == 49 else 16
@@ -79,7 +81,7 @@ def _grad_w(H, V, Stats, DZ, Parts, N, K: tl.constexpr, R: tl.constexpr):
     acc = tl.full((B, 128), 0., tl.float32)
     for i in range(0, 512, R):
         r = block * 512 + i + tl.arange(0, R)
-        x = _sum_tile(H, V, Stats, r, d, N)
+        x = _sum_tile(H, V, Stats, Lambda, r, d, N)
         xh = x.to(tl.bfloat16)
         xl = (x - xh.to(tl.float32)).to(tl.bfloat16)
         dz = tl.load(DZ + r[:, None] * K + k[None, :], (r[:, None] < N) & (k[None, :] < K), 0.)
@@ -88,15 +90,21 @@ def _grad_w(H, V, Stats, DZ, Parts, N, K: tl.constexpr, R: tl.constexpr):
 
 
 @triton.jit
-def _grad_input(G, Pair, DX, N, K: tl.constexpr):
+def _grad_input(G, Pair, DX, M, Stats, DL, N, K: tl.constexpr):
     r = tl.program_id(1) * 64 + tl.arange(0, 64)
     col = tl.program_id(0) * 128 + tl.arange(0, 128)
     gx = _gate_dx(G, Pair, r, col, N, K)
-    tl.store(DX + r[:, None] * 1536 + col[None, :], gx, r[:, None] < N)
+    off = r[:, None] * 1536 + col[None, :]
+    tl.store(DX + off, gx, r[:, None] < N)
+    if DL is not None:
+        # Reduce the channel gradient while the gate input adjoint is in registers.
+        v = tl.load(M + off, r[:, None] < N, 0.).to(tl.float32)
+        iv = tl.load(Stats + 4 * r + 2, r < N, 0.)
+        tl.store(DL + tl.program_id(1) * 1536 + col, tl.sum(gx * (v * iv[:, None]), 0))
 
 
 @triton.jit
-def _backward(Y, M, Stats, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K: tl.constexpr):
+def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K: tl.constexpr):
     r = tl.program_id(0)
     i = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -110,12 +118,13 @@ def _backward(Y, M, Stats, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K:
     dr = tl.load(DR + off, live, 0.)
     dx = tl.load(DX + off, live, 0.)
     mu = tl.load(Gates + r * K + i)
-    # dx is shared by both normalized gate inputs. The signed branch read
-    # adds dr to the h path and mu * dr to the soft-normalized v path.
+    # Only the gate projection uses lambda. The signed branch read still uses mu.
     x = h * tl.abs(ih_raw)
     dh = tl.abs(ih_raw) * (dr - tl.where(ih_raw > 0., x * (tl.sum(x * dr) / 1536), 0.))
     gate_h = h * inv
     dh += inv * (dx - gate_h * (tl.sum(gate_h * dx) / 1536))
+    if Lambda is not None:
+        dx *= tl.load(Lambda + i[:, None] * 96 + j[None, :], live, 0.)
     dm = dx + mu[:, None] * dr
     dm = iv * (dm - v * (tl.sum(v * dm) / 1536))
     if AH is not None:
@@ -143,7 +152,7 @@ def _backward(Y, M, Stats, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K:
 
 class SumBoundary(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, u, prev, w, bias, scales):
+    def forward(ctx, h, v, u, prev, w, bias, scales, gate_lambda=None):
         ctx.set_materialize_grads(False)
         h, v = h.contiguous(), v.contiguous()
         u = u.contiguous() if u is not None else None
@@ -158,15 +167,15 @@ class SumBoundary(torch.autograd.Function):
         pair = h.new_empty(2 * k, d)
         _split[(k * 3,)](w, pair, k * d)
         _prepare[(n,)](h, v, u, prev, y, m, stats, GATE_EPS, TAU**2, num_warps=4)
-        _project[(triton.cdiv(n, 64),)](y, m, stats, pair, z, n, k, 64, 64, num_warps=4, num_stages=3)
+        _project[(triton.cdiv(n, 64),)](y, m, stats, gate_lambda, pair, z, n, k, 64, 64, num_warps=4, num_stages=3)
         _read[(n,)](y, m, None, None, z, bias, scales, None, q, c, stats, 0, k, GATE_EPS, TAU**2,
                     SUMMED=True, num_warps=4)
-        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats)
+        ctx.save_for_backward(y, m, u, prev, v if u is not None else None, w, pair, scales, c, stats, gate_lambda)
         return y, m, q, c
 
     @staticmethod
     def backward(ctx, ah, av, dq, dc):
-        y, m, u, prev, old, w, pair, scales, c, stats = ctx.saved_tensors
+        y, m, u, prev, old, w, pair, scales, c, stats, gate_lambda = ctx.saved_tensors
         n, k = stats.size(0), w.size(0)
         dh, dv = torch.empty_like(y), torch.empty_like(m)
         du, dp = (torch.empty_like(x) if x is not None else None for x in (u, prev))
@@ -177,14 +186,16 @@ class SumBoundary(torch.autograd.Function):
         dz, g = (stats.new_empty(n, k) for _ in range(2))
         _adjoint[(n,)](y, m, c, scales, None, stats, dq, dc, None, None, None, None, None, None,
                        dr, None, dz, g, 0, k, SUMMED=True, num_warps=2)
-        _grad_input[(12, triton.cdiv(n, 64))](g, pair, dx, n, k, num_warps=4)
-        _backward[(n,)](y, m, stats, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp, k, num_warps=4)
+        tiles = triton.cdiv(n, 64)
+        dl = w.new_empty(tiles, 1536) if gate_lambda is not None else None
+        _grad_input[(12, tiles)](g, pair, dx, m, stats, dl, n, k, num_warps=4)
+        _backward[(n,)](y, m, stats, gate_lambda, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp, k, num_warps=4)
         splits = triton.cdiv(n, 512)
         partial = w.new_empty(splits, k, 1536)
-        _grad_w[(12, splits)](y, m, stats, dz, partial, n, k, 32, num_warps=4, num_stages=3)
+        _grad_w[(12, splits)](y, m, stats, gate_lambda, dz, partial, n, k, 32, num_warps=4, num_stages=3)
         dw, temp = torch.empty_like(w), w.new_empty(k, 12)
         _finish[(k, 12)](partial, w, scales, dw, temp, splits, k, triton.next_power_of_2(splits), num_warps=4)
         ds = temp[:k // 16 * 16].view(k // 16, -1).sum(1)
         if k == 49:
             ds = torch.cat((ds, temp[48:].sum(1)))
-        return dh, dv, du, dp, dw, dz.sum(0), ds
+        return dh, dv, du, dp, dw, dz.sum(0), ds, None if dl is None else dl.sum(0)
