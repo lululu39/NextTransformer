@@ -184,3 +184,53 @@ mean of per-batch median signal-to-step RMS at individual injection sites spans
 approximately 2% to 49% across these checkpoints. Interpret within-pair effects
 alongside u05 and h01. Cross-family totals are particularly sensitive to this
 difference. An increase in accessible bits need not improve next-token prediction.
+
+## Why the 5K Sum and Momentum totals differ
+
+The additive rule is similar in both models. The G16 Momentum checkpoint uses
+directional position steps, a scalar write rate and a scalar read of raw
+velocity. Its retention gates start at 0.75. Sum uses a scalar position step,
+grouped writes and signed grouped reads of soft-normalized velocity. Its
+retention gates start at 0.5 and the controller observes both streams. These
+checkpoints differ in several choices.
+
+A follow-up used the same original inputs, codes, splits and ridge protocol.
+Both checkpoints used direct FP32 displacement injection and BF16 writes at the
+eight sites. Sum recomputed the fused read from the updated states. The maximum
+relative L2 discrepancy in unperturbed write replay was below 0.02% over the two
+streams, batches, ranks and injection sites. The new h02 joint scores agree with
+the original ones to within 0.002 bit. The following values use the common path.
+
+| Site 45 probe, h02 | Sum | Momentum | Momentum minus Sum [95% paired interval] |
+| --- | ---: | ---: | ---: |
+| Joint, all eight packets | 2.799 | 17.295 | +14.496 [14.396, 14.582] |
+| Joint, sites 41 and 44 only | 2.172 | 15.541 | +13.369 [13.301, 13.429] |
+| Joint, first six packets | 0.628 | 1.754 | +1.127 [1.079, 1.173] |
+| Joint, first four packets | 0.207 | 0.069 | −0.138 [−0.151, −0.125] |
+| Last FFN input q, all eight packets | 2.130 | 2.216 | +0.086 [+0.042, +0.130] |
+
+The last two packets account for 92.2% of the joint gap. They have ages four
+and one at the read site. Each contained eight bits. Even under h02 there is
+little recovery of the four most distant packets by either model.
+
+| Clean statistic | Sum 41 | Momentum 41 | Sum 44 | Momentum 44 |
+| --- | ---: | ---: | ---: | ---: |
+| Largest channel share of displacement | 21.2% | 89.8% | 29.9% | 81.5% |
+| Largest channel share of updated v | 31.2% | 77.0% | 42.6% | 97.2% |
+| Mean write gate | 0.674 | 1.000 | 0.392 | 0.582 |
+| Write signal relative to remaining v | 3.43% | 11.38% | 3.31% | 23.00% |
+
+Peak shares average per-token fractions. The last row is a scale proxy,
+RMS(eta) times 0.02 RMS(h) divided by RMS of the clean updated velocity with
+its largest coordinate zeroed. It averages batch medians, and is independent
+of the decoder. Momentum's other coordinates carry a relatively conspicuous
+isotropic tag. This motivates a sensitivity test on the same frozen models.
+
+For each token multiply the original random direction coordinatewise by the
+absolute clean displacement U, then rescale it back to unit RMS. Keep the
+amplitude rule at the intervention site. Under h02 the joint scores become
+1.410 and 10.219 bits, a gap of 8.809 bits. Under u05 they change from 0.703
+and 12.470 to 0.307 and 4.029 bits. This changes the test signal's direction
+and how distinguishable the code vectors are. It demonstrates sensitivity to
+the channel profile, without isolating an architectural cause. Neither the
+main score nor this sensitivity check establishes a general capacity ratio.
