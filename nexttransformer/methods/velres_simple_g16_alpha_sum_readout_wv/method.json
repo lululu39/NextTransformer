@@ -1,0 +1,12 @@
+{
+  "name": "velres_simple_g16_alpha_sum_readout_wv",
+  "family": "residual",
+  "title": "VelRes-Sum with separate position and velocity projections for the terminal read",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}

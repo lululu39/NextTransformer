@@ -349,3 +349,34 @@ def test_lambda_small_step_matches_sum_at_initialization():
         torch.testing.assert_close((q, gates), ref(h, v))
         if not terminal:
             torch.testing.assert_close(gates[:, 48], torch.full((5,), .05))
+
+
+def test_independent_velocity_projection_only_at_readout():
+    from nexttransformer.models.config import debug_config
+    from nexttransformer.models.lm import build_model
+
+    cfg = debug_config("velres_simple_g16_alpha_sum_readout_wv", width=96)
+    parent = build_model(debug_config("velres_simple_g16_alpha_sum", width=96))
+    model = build_model(cfg)
+    base, current = parent.state_dict(), model.state_dict()
+    assert current.keys() - base.keys() == {f"residual_maps.{2 * cfg.n_layer}.velocity_weight"}
+    for name, value in base.items():
+        assert torch.equal(value, current[name]), name
+    assert all(s.summed and s.velocity_weight is None for s in model.residual_maps[:-1])
+    head = model.residual_maps[-1]
+    assert not head.summed and not head.velocity_weight.count_nonzero()
+    assert head.velocity_weight.shape == (16, 96)
+    assert head.velocity_weight.data_ptr() != head.token_weight.data_ptr()
+    h, v = torch.randn(2, 5, 96)
+    with torch.no_grad():
+        head.token_weight.normal_()
+        head.velocity_weight.normal_()
+    q, mu = head(h, v)
+    x = F.rms_norm(h, (96,), eps=1.e-6)
+    m = F.rms_norm(v, (96,), eps=.05**2)
+    z = .01 * (F.linear(x, head.token_weight) + F.linear(m, head.velocity_weight))
+    torch.testing.assert_close(mu, 2 * torch.tanh(z / 2))
+    torch.testing.assert_close(q, F.rms_norm(F.rms_norm(h, (96,), eps=0.) + mu.repeat_interleave(6, -1) * m,
+                                             (96,), eps=0.))
+    q.sum().backward()
+    assert head.token_weight.grad.norm() > 0 and head.velocity_weight.grad.norm() > 0
