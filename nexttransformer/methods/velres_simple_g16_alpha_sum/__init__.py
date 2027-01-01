@@ -10,7 +10,8 @@ class SumSite(GroupedSite):
     def boundary(self, h, v, u=None, gates=None, delta=None):
         from .kernels import SumBoundary
 
-        return SumBoundary.apply(h, v, u, gates, self.token_weight, self.bias, self.mix_scales, self.gate_lambda)
+        return SumBoundary.apply(h, v, u, gates, self.token_weight, self.bias, self.mix_scales,
+                                 self.gate_lambda, self.group_delta)
 
 
 class SumVelRes(ScaledSimpleVelRes):

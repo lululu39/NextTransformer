@@ -12,7 +12,8 @@ from nexttransformer.methods.velres_simple_g16.kernels import (
 
 
 @triton.jit
-def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr, P: tl.constexpr):
+def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr, P: tl.constexpr,
+             GROUP_DELTA: tl.constexpr):
     r = tl.program_id(0)
     i = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -31,7 +32,12 @@ def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr, P:
             v = _bf(tl.fma(eta * (1. - ratio), u, prior))
         else:
             eta_g = tl.load(Prev + r * P + 32 + i)
-            v = _bf(tl.fma(beta[:, None], v, eta_g[:, None] * u))
+            if GROUP_DELTA:
+                prior = beta[:, None] * v
+                ratio = tl.sum(prior * u, 1) / (tl.sum(u * u, 1) + EPS)
+                v = _bf(tl.fma((eta_g * (1. - ratio))[:, None], u, prior))
+            else:
+                v = _bf(tl.fma(beta[:, None], v, eta_g[:, None] * u))
         tl.store(Y + off, h, live)
         tl.store(M + off, v, live)
     h2 = tl.sum(h * h) / 1536
@@ -111,7 +117,7 @@ def _grad_input(G, Pair, DX, M, Stats, DL, N, K: tl.constexpr):
 
 @triton.jit
 def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K: tl.constexpr,
-              P: tl.constexpr, EPS: tl.constexpr):
+              P: tl.constexpr, EPS: tl.constexpr, GROUP_DELTA: tl.constexpr):
     r = tl.program_id(0)
     i = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -161,10 +167,22 @@ def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU
             step_grad = dh + eta * (1. - ratio) * dm - coeff * (prior - 2. * ratio * u)
             tl.store(DP + r * P + 32, dot * (1. - ratio))
         else:
-            dprior = dm
             eta_g = tl.load(Prev + r * P + 32 + i)
-            step_grad = dh + eta_g[:, None] * dm
-            tl.store(DP + r * P + 32 + i, tl.sum(dm * u, 1))
+            dot_g = tl.sum(dm * u, 1)
+            if GROUP_DELTA:
+                # Recompute local projection statistics without another activation buffer.
+                prior = beta[:, None] * old
+                inv_g = 1. / (tl.sum(u * u, 1) + EPS)
+                ratio_g = tl.sum(prior * u, 1) * inv_g
+                coeff_g = (eta_g * dot_g * inv_g)[:, None]
+                dprior = dm - coeff_g * u
+                step_grad = (dh + (eta_g * (1. - ratio_g))[:, None] * dm
+                             - coeff_g * (prior - (2. * ratio_g)[:, None] * u))
+                dot_g *= 1. - ratio_g
+            else:
+                dprior = dm
+                step_grad = dh + eta_g[:, None] * dm
+            tl.store(DP + r * P + 32 + i, dot_g)
         tl.store(DV + off, beta[:, None] * dprior, live)
         tl.store(DU + off, alpha * step_grad, live)
         tl.store(DP + r * P + i, 0.)
@@ -174,8 +192,9 @@ def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU
 
 class SumBoundary(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, h, v, u, prev, w, bias, scales, gate_lambda=None):
+    def forward(ctx, h, v, u, prev, w, bias, scales, gate_lambda=None, group_delta=False):
         ctx.set_materialize_grads(False)
+        ctx.group_delta = group_delta
         h, v = h.contiguous(), v.contiguous()
         u = u.contiguous() if u is not None else None
         k, d = w.shape
@@ -189,7 +208,7 @@ class SumBoundary(torch.autograd.Function):
         stats = z.new_empty(n, 4)
         pair = h.new_empty(2 * k, d)
         _split[(k * 3,)](w, pair, k * d)
-        _prepare[(n,)](h, v, u, prev, y, m, stats, GATE_EPS, TAU**2, p, num_warps=4)
+        _prepare[(n,)](h, v, u, prev, y, m, stats, GATE_EPS, TAU**2, p, group_delta, num_warps=4)
         _project[(triton.cdiv(n, 64),)](y, m, stats, gate_lambda, pair, z, n, k, 64, 64, num_warps=4, num_stages=3)
         _read[(n,)](y, m, None, None, z, bias, scales, None, q, c, stats, 0, k, GATE_EPS, TAU**2,
                     SUMMED=True, num_warps=4)
@@ -213,7 +232,8 @@ class SumBoundary(torch.autograd.Function):
         tiles = triton.cdiv(n, 64)
         dl = w.new_empty(tiles, 1536) if gate_lambda is not None else None
         _grad_input[(12, tiles)](g, pair, dx, m, stats, dl, n, k, num_warps=4)
-        _backward[(n,)](y, m, stats, gate_lambda, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp, k, p, GATE_EPS, num_warps=4)
+        _backward[(n,)](y, m, stats, gate_lambda, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp,
+                       k, p, GATE_EPS, ctx.group_delta, num_warps=4)
         splits = triton.cdiv(n, 512)
         partial = w.new_empty(splits, k, 1536)
         _grad_w[(12, splits)](y, m, stats, gate_lambda, dz, partial, n, k, 32, num_warps=4, num_stages=3)
@@ -222,4 +242,4 @@ class SumBoundary(torch.autograd.Function):
         ds = temp[:k // 16 * 16].view(k // 16, -1).sum(1)
         if k % 16:
             ds = torch.cat((ds, temp[k // 16 * 16:].sum(1)))
-        return dh, dv, du, dp, dw, dz.sum(0), ds, None if dl is None else dl.sum(0)
+        return dh, dv, du, dp, dw, dz.sum(0), ds, None if dl is None else dl.sum(0), None

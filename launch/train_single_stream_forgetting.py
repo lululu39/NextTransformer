@@ -140,7 +140,8 @@ def install(trainer):
                       "velres_simple_g16_alpha_sum", "velres_simple_g16_alpha_sum_readout_wv",
                       "velres_simple_g16_alpha_sum_lambda",
                       "velres_simple_g16_alpha_sum_lambda_depth", "velres_simple_g16_alpha_sum_lambda_005",
-                      "velres_sum_global_delta", VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
+                      "velres_sum_global_delta", "velres_sum_group_delta",
+                      VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
             result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
             if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:
                 rotations.update(model.residual_maps.diagnostics())

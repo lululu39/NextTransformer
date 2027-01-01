@@ -54,7 +54,7 @@ def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=F
     return unit(position + grouped_product(mu, soft)).to(h.dtype), gates
 
 
-def reference_write(h, v, u, gates, delta=None):
+def reference_write(h, v, u, gates, delta=None, *, group_delta=False):
     if gates.size(-1) == 34:
         # The prediction and its residual are scalar across the full width.
         prior = grouped_product(gates[..., 16:32], v)
@@ -67,6 +67,12 @@ def reference_write(h, v, u, gates, delta=None):
     if gates.size(-1) == 49:
         u = u * gates[..., 48:]
     kept = grouped_product(beta, v)
+    if group_delta:
+        # Only the write direction is local. All gates still see the full width.
+        prior = kept.unflatten(-1, (GROUPS, -1))
+        step = u.unflatten(-1, (GROUPS, -1))
+        ratio = (prior * step).sum(-1) / (step.square().sum(-1) + GATE_EPS)
+        eta = eta * (1 - ratio)
     if delta is not None:
         kept = kept + (delta @ kept.unflatten(-1, (GROUPS, -1))).flatten(-2)
     velocity = kept + grouped_product(eta, u)
@@ -85,6 +91,7 @@ class GroupedSite(nn.Module):
     summed = False
     channel_mix = False
     global_delta = False
+    group_delta = False
     alpha_init = .05
 
     def __init__(self, width, *, readout=False, scalar_step=False, velocity_gates=False):
@@ -139,7 +146,7 @@ class GroupedSite(nn.Module):
         if next_site is not None and h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) == 1536:
             y, m, q, c = next_site.boundary(h, v, u, gates, delta)
             return y, Prepared(m, q, c)
-        return reference_write(h, v, u, gates, delta)
+        return reference_write(h, v, u, gates, delta, group_delta=self.group_delta)
 
 
 class SimpleVelRes(ReferenceLM):
