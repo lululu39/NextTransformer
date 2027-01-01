@@ -23,12 +23,13 @@ def test_delta_read():
     torch.testing.assert_close(torch.autograd.grad(new.sum(), q)[0], .5 * torch.ones_like(q))
 
 
-def boundary_errors(rows, kind):
+def boundary_errors(rows, kind, soft=False, read_only=False):
     from nexttransformer.methods.delta_read_g16.kernels import DeltaBoundary
 
     torch.manual_seed(107 + torch.cuda.current_device())
     h, m, f, q0 = torch.randn(4, rows, 1536, device="cuda", dtype=torch.bfloat16)
-    prev = torch.rand(rows, 33, device="cuda")
+    width = 49 if soft else 33
+    prev = torch.rand(rows, width, device="cuda")
     prev[:, -1] *= 2
     if kind == "initial":
         m.zero_()
@@ -38,16 +39,16 @@ def boundary_errors(rows, kind):
         q0[0:4, :96] = 0
         m[4:10] *= 1.e-4
         q0[4:10] *= 1.e-4
-    k = 16 if kind == "head" else 33
+    k = 16 if kind == "head" else width
     w = torch.randn(k, 1536, device="cuda") * .03
     b = torch.randn(k, device="cuda") * .2
-    scales = torch.tensor([.07, -.2, .3], device="cuda")[:1 if k == 16 else 3]
+    scales = torch.tensor([.07, -.2, .3, -.1], device="cuda")[:1 if k == 16 else (k+15)//16]
     args = [t.requires_grad_() if t is not None else None for t in (h, m, f, q0, prev, w, b, scales)]
     actual = DeltaBoundary.apply(*args)
     ref = [t.detach().double().requires_grad_() if t is not None else None for t in args]
     x, v, force, read, c, weight, bias, s = ref
     if force is not None:
-        x = (x + c[:, 32:] * force).bfloat16().double()
+        x = (x + c[:, -1:] * force).bfloat16().double()
         v = (c[:, :16].repeat_interleave(96, 1) * v + c[:, 16:32].repeat_interleave(96, 1) * read).bfloat16().double()
     if k == 16:
         q, gates = signed_read(x, v, weight, bias, s, summed=True)
@@ -55,7 +56,7 @@ def boundary_errors(rows, kind):
         q, gates = reference_read(x, v, weight, bias, s)
     expected = (x.bfloat16(), v.bfloat16(), q.bfloat16(), gates)
     seeds = [torch.randn_like(t) for t in actual]
-    use = (2,) if k == 16 else range(4)
+    use = (2,) if k == 16 or read_only else range(4)
 
     def gradients(outputs, params):
         return torch.autograd.grad([outputs[i] for i in use], [p for p in params if p is not None],
@@ -78,5 +79,39 @@ def boundary_errors(rows, kind):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="BF16 Triton")
 @pytest.mark.parametrize("kind", ["initial", "middle", "head"])
-def test_boundary(kind):
-    boundary_errors(257, kind)
+@pytest.mark.parametrize("soft", [False, True])
+def test_boundary(kind, soft):
+    boundary_errors(257, kind, soft)
+
+
+def test_soft_delta_reference():
+    from nexttransformer.methods.soft_delta_read_g16 import SoftDeltaReadSite
+    site = SoftDeltaReadSite(64).double()
+    h, m = torch.randn(2, 17, 64, dtype=torch.double)
+    m[:2, :4] = 0.
+    q, g = site(h, m)
+    assert g.shape == (17, 49)
+    assert torch.all(g[:, :32] == .5) and torch.all(g[:, 32:48] == .25)
+    torch.testing.assert_close(g[:, -1], torch.full_like(g[:, -1], .05))
+    with torch.no_grad():
+        site.token_weight.normal_(std=.2)
+        site.mix_scales.fill_(.25)
+        site.bias.normal_(std=.2)
+    q, g = site(h, m)
+    u = F.rms_norm(h, (64,), eps=1.e-6) + F.rms_norm(m, (64,), eps=.05**2)
+    z = F.linear(u, site.token_weight) * .25 + site.bias
+    beta, eta, fraction, alpha = z.sigmoid().split((16, 16, 16, 1), -1)
+    lam = beta * fraction
+    torch.testing.assert_close(g, torch.cat([beta, eta, lam, 2 * alpha], -1))
+    direction = F.normalize(m.view(-1, 16, 4), dim=-1)
+    proj = direction * (h.view_as(direction) * direction).sum(-1, True)
+    expected = F.rms_norm(h - (lam[..., None] * proj).flatten(1), (64,), eps=0.)
+    torch.testing.assert_close(q, expected)
+    grad, = torch.autograd.grad(q.sum(), site.bias)
+    assert grad[:16].abs().min() > 0 and grad[32:48].abs().min() > 0
+    assert not grad[16:32].count_nonzero() and not grad[-1]
+    with torch.no_grad():
+        site.bias[32:48].fill_(80.)
+        site.bias[:8].fill_(-1200.)
+        q, g = site(h, m)
+        assert torch.isfinite(q).all() and torch.all(g[:, 32:48] < g[:, :16])

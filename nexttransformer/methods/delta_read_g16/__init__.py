@@ -1,4 +1,4 @@
-"""Orthogonal per-group reads with a recurrent memory of actual branch inputs."""
+"""Grouped Delta reads with a recurrent memory of actual branch inputs."""
 
 import torch
 from torch import nn
@@ -23,24 +23,36 @@ def reference_read(h, m, weight, bias, scales):
     gates_in = (x * (x.square().mean(-1, True) + GATE_EPS).rsqrt()
                 + v * (v.square().mean(-1, True) + TAU**2).rsqrt())
     z = F.linear(gates_in, weight)
-    scale = torch.cat((scales[:2].repeat_interleave(GROUPS), scales[2:]))
+    scale = torch.cat((scales[:-1].repeat_interleave(GROUPS), scales[-1:]))
     gates = torch.sigmoid(z * scale + bias)
-    gates = torch.cat((gates[..., :-1], 2 * gates[..., -1:]), -1)
+    strength = 1.
+    if weight.size(0) == 3 * GROUPS + 1:
+        beta, eta, fraction, alpha = gates.split((GROUPS, GROUPS, GROUPS, 1), -1)
+        # Guard the two finite-precision sigmoid endpoints to keep lambda < beta.
+        beta = beta.clamp_min(2. * torch.finfo(beta.dtype).tiny)
+        strength = beta * fraction.clamp_max(1. - torch.finfo(beta.dtype).eps / 2)
+        gates = torch.cat((beta, eta, strength, 2 * alpha), -1)
+        strength = strength.unsqueeze(-1)
+    else:
+        gates = torch.cat((gates[..., :-1], 2 * gates[..., -1:]), -1)
 
     x, v = (t.unflatten(-1, (GROUPS, -1)) for t in (x, v))
     vv = v.square().sum(-1, True)
     # No epsilon in a nonzero group's direction. The zero group has zero projection.
     coeff = (x * v).sum(-1, True) / torch.where(vv > 0, vv, 1.)
-    return unit((x - coeff * v).flatten(-2)).to(h.dtype), gates
+    return unit((x - strength * coeff * v).flatten(-2)).to(h.dtype), gates
 
 
 def reference_write(h, m, force, q, gates):
-    beta, eta, alpha = gates.split((GROUPS, GROUPS, 1), -1)
+    beta, eta = gates[..., :2 * GROUPS].chunk(2, -1)
+    alpha = gates[..., -1:]
     return ((h + alpha * force).to(h.dtype),
             (grouped_product(beta, m) + grouped_product(eta, q)).to(m.dtype))
 
 
 class DeltaReadSite(SumSite):
+    soft_projection = False
+
     def __init__(self, width, *, readout=False, scalar_step=True, velocity_gates=False):
         if readout:
             super().__init__(width, readout=True)
@@ -48,9 +60,10 @@ class DeltaReadSite(SumSite):
         nn.Module.__init__(self)
         self.scalar_step = True
         self.gate_lambda = self.velocity_weight = None
-        self.token_weight = nn.Parameter(torch.empty(2 * GROUPS + 1, width))
-        self.bias = nn.Parameter(torch.empty(2 * GROUPS + 1))
-        self.mix_scales = nn.Parameter(torch.empty(3))
+        families = 3 if self.soft_projection else 2
+        self.token_weight = nn.Parameter(torch.empty(families * GROUPS + 1, width))
+        self.bias = nn.Parameter(torch.empty(families * GROUPS + 1))
+        self.mix_scales = nn.Parameter(torch.empty(families + 1))
         self.reset_parameters()
 
     def boundary(self, h, m, force=None, q=None, gates=None):
