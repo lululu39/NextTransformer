@@ -85,3 +85,23 @@ Input cosines use 12,288 matched positions of 192 validation sequences,
 with one attention or FFN per lag unit. The comparison panels use Free and
 VelRes-Sum BPB at identical steps. Free has input cosines at 500, 1K and 2K.
 The original Sum 500 and 1K weights were pruned. Its 2K cosines are available.
+
+## Full schedule continuation
+
+The 2,000-update prefix was already running when the full 46,875-update
+budget was requested. A continuation is registered for the same
+[W&B run 87f9edd1](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/87f9edd1).
+Its name retains the original 2K suffix. The first segment loaded its stop
+point at startup, so it saves and exits at 2K. The next segment uses the
+completed 2K model and eight optimizer, RNG and data shards. The first
+continued update is 2,001 at the original LR multiplier of 1. The two
+segments together target 49,152,000,000 training tokens.
+
+The queue uses the original frozen revision 4502ece5e4cb0af2636d486ba9b409bb49540b2c,
+dependency lock, output directory, data, optimizer, activation precision,
+readout acceleration and evaluation protocol. The launcher and resume path
+are the only command changes. The continuation has no additional time limit
+or performance-based stopping rule. A manual stop of the prefix cancels
+the queued handoff. CLI and schedule checks, cancellation and predecessor
+guards passed before registration. This entry records the queue, before the
+2K checkpoint exists.
