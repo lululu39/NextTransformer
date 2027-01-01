@@ -88,7 +88,8 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
     device = kwargs["device"]
     reads = GateHistograms(len(sites), device, BINS, groups=16, lower=-2., limit=2.)
     beta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
-    eta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
+    writes = 1 if sites[0].global_delta else 16
+    eta = GateHistograms(len(sites) - 1, device, BINS, groups=writes)
     alpha = GateHistograms(len(sites) - 1, device, BINS, groups=1, limit=2.) if model.scalar_step else None
 
     def capture(i, module, inputs, outputs):
@@ -96,9 +97,9 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
         reads.observe(i, gates[..., :16].contiguous())
         if i < len(sites) - 1:
             beta.observe(i, gates[..., 16:32].contiguous())
-            eta.observe(i, gates[..., 32:48].contiguous())
+            eta.observe(i, gates[..., 32:32 + writes].contiguous())
             if alpha is not None:
-                alpha.observe(i, gates[..., 48:].contiguous())
+                alpha.observe(i, gates[..., -1:].contiguous())
 
     hooks = [site.register_forward_hook(partial(capture, i)) for i, site in enumerate(sites)]
     try:
@@ -139,7 +140,7 @@ def install(trainer):
                       "velres_simple_g16_alpha_sum", "velres_simple_g16_alpha_sum_readout_wv",
                       "velres_simple_g16_alpha_sum_lambda",
                       "velres_simple_g16_alpha_sum_lambda_depth", "velres_simple_g16_alpha_sum_lambda_005",
-                      VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
+                      "velres_sum_global_delta", VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
             result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
             if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:
                 rotations.update(model.residual_maps.diagnostics())

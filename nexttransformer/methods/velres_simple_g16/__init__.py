@@ -29,9 +29,11 @@ def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=F
     h2 = x.square().mean(-1, keepdim=True)
     inv = (h2 + GATE_EPS).rsqrt()
     soft = m * (m.square().mean(-1, keepdim=True) + TAU**2).rsqrt()
-    scale = scales[:3].repeat_interleave(GROUPS)
-    if weight.size(0) == 49:
-        scale = torch.cat((scale, scales[3:]))
+    # [mu:16, beta:16, eta:1, alpha:1] for a global Delta write.
+    families = weight.size(0) // GROUPS
+    scale = scales[:families].repeat_interleave(GROUPS)
+    if weight.size(0) % GROUPS:
+        scale = torch.cat((scale, scales[families:]))
     if summed:
         gate_v = soft if gate_lambda is None else gate_lambda * soft
         z = F.linear(x * inv + gate_v, weight)
@@ -41,14 +43,26 @@ def reference_read(h, v, weight, bias, scales, velocity_weight=None, *, summed=F
             z = z + F.linear(soft, velocity_weight)
     z = z * scale + bias
     mu = 2 * torch.tanh(.5 * z[..., :GROUPS])
-    gates = mu if weight.size(0) == GROUPS else torch.cat((mu, z[..., 16:48].sigmoid()), -1)
-    if weight.size(0) == 49:
-        gates = torch.cat((gates, 2 * z[..., 48:].sigmoid()), -1)
+    gates = mu
+    if weight.size(0) > GROUPS:
+        has_step = weight.size(0) in (34, 49)
+        controls = z[..., 16:-1] if has_step else z[..., 16:]
+        gates = torch.cat((mu, controls.sigmoid()), -1)
+        if has_step:
+            gates = torch.cat((gates, 2 * z[..., -1:].sigmoid()), -1)
     position = unit(x) if velocity_weight is None and not summed else x * h2.clamp_min(1.e-12).rsqrt()
     return unit(position + grouped_product(mu, soft)).to(h.dtype), gates
 
 
 def reference_write(h, v, u, gates, delta=None):
+    if gates.size(-1) == 34:
+        # The prediction and its residual are scalar across the full width.
+        prior = grouped_product(gates[..., 16:32], v)
+        step = gates[..., 33:34] * u
+        alignment = (prior * step).sum(-1, keepdim=True)
+        ratio = alignment / (step.square().sum(-1, keepdim=True) + GATE_EPS)
+        velocity = prior + gates[..., 32:33] * (1 - ratio) * step
+        return (h + step).to(h.dtype), velocity.to(v.dtype)
     beta, eta = gates[..., 16:48].chunk(2, -1)
     if gates.size(-1) == 49:
         u = u * gates[..., 48:]
@@ -70,13 +84,18 @@ class GroupedSite(nn.Module):
     step = MomentumSite.step
     summed = False
     channel_mix = False
+    global_delta = False
     alpha_init = .05
 
     def __init__(self, width, *, readout=False, scalar_step=False, velocity_gates=False):
         super().__init__()
         families = 1 if readout else 3
         self.scalar_step = scalar_step and not readout
-        rows = families * GROUPS + int(self.scalar_step)
+        if self.global_delta and not readout:
+            assert self.summed and self.scalar_step
+            rows = 2 * GROUPS + 2
+        else:
+            rows = families * GROUPS + int(self.scalar_step)
         self.token_weight = nn.Parameter(torch.empty(rows, width))
         self.velocity_weight = nn.Parameter(torch.empty_like(self.token_weight)) if velocity_gates else None
         self.gate_lambda = nn.Parameter(torch.empty(width)) if self.channel_mix else None
@@ -94,7 +113,7 @@ class GroupedSite(nn.Module):
         self.bias.zero_()
         self.mix_scales.fill_(.01)
         if self.scalar_step:
-            self.bias[48] = math.log(self.alpha_init / (2. - self.alpha_init))
+            self.bias[-1] = math.log(self.alpha_init / (2. - self.alpha_init))
 
     def boundary(self, h, v, u=None, gates=None, delta=None):
         from .kernels import Boundary

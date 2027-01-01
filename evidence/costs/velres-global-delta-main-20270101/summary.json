@@ -1,0 +1,118 @@
+{
+  "created_at": "2027-01-01T09:46:35.007324+00:00",
+  "source_hash": "526665f29884790a864af16385b25ede583334737f923c96a66a270a12920eff",
+  "formula_version": "reference-aten-math-v2",
+  "torch": "2.9.1+cu128",
+  "rows": [
+    {
+      "method": "velres_simple_g16",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359228995,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4698120973.103199,
+      "relative_error": 0.005505234328000652,
+      "elapsed_seconds": 5.772772977827117
+    },
+    {
+      "method": "velres_simple_g16_alpha",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359299743,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4698832916.047874,
+      "relative_error": 0.005657606385151448,
+      "elapsed_seconds": 6.390723135089502
+    },
+    {
+      "method": "velres_simple_g16_alpha_hv",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1362786463,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4718864766.892516,
+      "relative_error": 0.009944880168197612,
+      "elapsed_seconds": 6.944716484984383
+    },
+    {
+      "method": "velres_simple_g16_alpha_orthogonal",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359311519,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4705757207.6746235,
+      "relative_error": 0.007139563004525229,
+      "elapsed_seconds": 6.958174139028415
+    },
+    {
+      "method": "velres_simple_g16_alpha_sum",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359299743,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4698750155.047874,
+      "relative_error": 0.005639893640167815,
+      "elapsed_seconds": 7.004715154878795
+    },
+    {
+      "method": "velres_simple_g16_alpha_sum_lambda",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359371935,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4699037387.943342,
+      "relative_error": 0.005701368042704047,
+      "elapsed_seconds": 7.001293092034757
+    },
+    {
+      "method": "velres_simple_g16_alpha_sum_lambda_005",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359371935,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4699037387.943342,
+      "relative_error": 0.005701368042704047,
+      "elapsed_seconds": 6.090139965061098
+    },
+    {
+      "method": "velres_simple_g16_alpha_sum_lambda_depth",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359371935,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4699037387.943342,
+      "relative_error": 0.005701368042704047,
+      "elapsed_seconds": 6.119999801041558
+    },
+    {
+      "method": "velres_simple_g16_alpha_sum_readout_wv",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1359324319,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4698890011.376009,
+      "relative_error": 0.005669826089927721,
+      "elapsed_seconds": 5.35100846295245
+    },
+    {
+      "method": "velres_sum_global_delta",
+      "status": "theoretical_preflight_passed",
+      "parameters": 1358239213,
+      "ffn": 6144,
+      "physical_layers": 23,
+      "core_layers": 9,
+      "flops_per_token": 4693230646.888929,
+      "relative_error": 0.004458592780417936,
+      "elapsed_seconds": 5.6741832790430635
+    }
+  ]
+}

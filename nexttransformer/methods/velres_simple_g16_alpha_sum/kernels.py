@@ -12,7 +12,7 @@ from nexttransformer.methods.velres_simple_g16.kernels import (
 
 
 @triton.jit
-def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr):
+def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr, P: tl.constexpr):
     r = tl.program_id(0)
     i = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -21,11 +21,17 @@ def _prepare(H, V, U, Prev, Y, M, Stats, EPS: tl.constexpr, T2: tl.constexpr):
     h = tl.load(H + off, live, 0.).to(tl.float32)
     v = tl.load(V + off, live, 0.).to(tl.float32)
     if U is not None:
-        beta = tl.load(Prev + r * 49 + 16 + i)
-        eta = tl.load(Prev + r * 49 + 32 + i)
-        u = tl.load(U + off, live, 0.).to(tl.float32) * tl.load(Prev + r * 49 + 48)
+        beta = tl.load(Prev + r * P + 16 + i)
+        u = tl.load(U + off, live, 0.).to(tl.float32) * tl.load(Prev + r * P + P - 1)
         h = _bf(h + u)
-        v = _bf(tl.fma(beta[:, None], v, eta[:, None] * u))
+        if P == 34:
+            prior = beta[:, None] * v
+            ratio = tl.sum(prior * u) / (tl.sum(u * u) + EPS)
+            eta = tl.load(Prev + r * P + 32)
+            v = _bf(tl.fma(eta * (1. - ratio), u, prior))
+        else:
+            eta_g = tl.load(Prev + r * P + 32 + i)
+            v = _bf(tl.fma(beta[:, None], v, eta_g[:, None] * u))
         tl.store(Y + off, h, live)
         tl.store(M + off, v, live)
     h2 = tl.sum(h * h) / 1536
@@ -59,7 +65,7 @@ def _dot(a, hi, lo):
 @triton.jit
 def _project(H, V, Stats, Lambda, Pair, Z, N, K: tl.constexpr, R: tl.constexpr, D: tl.constexpr):
     r = tl.program_id(0) * R + tl.arange(0, R)
-    B: tl.constexpr = 64 if K == 49 else 16
+    B: tl.constexpr = 64 if K > 16 else 16
     k = tl.arange(0, B)
     acc = tl.full((R, B), 0., tl.float32)
     for i in range(0, 1536, D):
@@ -76,7 +82,7 @@ def _project(H, V, Stats, Lambda, Pair, Z, N, K: tl.constexpr, R: tl.constexpr, 
 def _grad_w(H, V, Stats, Lambda, DZ, Parts, N, K: tl.constexpr, R: tl.constexpr):
     d = tl.program_id(0) * 128 + tl.arange(0, 128)
     block = tl.program_id(1)
-    B: tl.constexpr = 64 if K == 49 else 16
+    B: tl.constexpr = 64 if K > 16 else 16
     k = tl.arange(0, B)
     acc = tl.full((B, 128), 0., tl.float32)
     for i in range(0, 512, R):
@@ -104,7 +110,8 @@ def _grad_input(G, Pair, DX, M, Stats, DL, N, K: tl.constexpr):
 
 
 @triton.jit
-def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K: tl.constexpr):
+def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU, DP, K: tl.constexpr,
+              P: tl.constexpr, EPS: tl.constexpr):
     r = tl.program_id(0)
     i = tl.arange(0, 16)
     j = tl.arange(0, 128)
@@ -136,18 +143,33 @@ def _backward(Y, M, Stats, Lambda, Gates, DR, DX, AH, AV, V, U, Prev, DH, DV, DU
     if U is None:
         tl.store(DV + off, dm, live)
     else:
-        beta = tl.load(Prev + r * 49 + 16 + i)
-        eta = tl.load(Prev + r * 49 + 32 + i)
-        alpha = tl.load(Prev + r * 49 + 48)
+        beta = tl.load(Prev + r * P + 16 + i)
+        alpha = tl.load(Prev + r * P + P - 1)
         old = tl.load(V + off, live, 0.).to(tl.float32)
         f = tl.load(U + off, live, 0.).to(tl.float32)
-        step_grad = dh + eta[:, None] * dm
-        tl.store(DV + off, beta[:, None] * dm, live)
+        u = alpha * f
+        if P == 34:
+            # Differentiate both the retained velocity and the displacement
+            # in the projection. All reductions stay in this token's CTA.
+            prior = beta[:, None] * old
+            eta = tl.load(Prev + r * P + 32)
+            inv_den = 1. / (tl.sum(u * u) + EPS)
+            ratio = tl.sum(prior * u) * inv_den
+            dot = tl.sum(dm * u)
+            coeff = eta * dot * inv_den
+            dprior = dm - coeff * u
+            step_grad = dh + eta * (1. - ratio) * dm - coeff * (prior - 2. * ratio * u)
+            tl.store(DP + r * P + 32, dot * (1. - ratio))
+        else:
+            dprior = dm
+            eta_g = tl.load(Prev + r * P + 32 + i)
+            step_grad = dh + eta_g[:, None] * dm
+            tl.store(DP + r * P + 32 + i, tl.sum(dm * u, 1))
+        tl.store(DV + off, beta[:, None] * dprior, live)
         tl.store(DU + off, alpha * step_grad, live)
-        tl.store(DP + r * 49 + i, 0.)
-        tl.store(DP + r * 49 + 16 + i, tl.sum(dm * old, 1))
-        tl.store(DP + r * 49 + 32 + i, tl.sum(dm * (alpha * f), 1))
-        tl.store(DP + r * 49 + 48, tl.sum(step_grad * f))
+        tl.store(DP + r * P + i, 0.)
+        tl.store(DP + r * P + 16 + i, tl.sum(dprior * old, 1))
+        tl.store(DP + r * P + P - 1, tl.sum(step_grad * f))
 
 
 class SumBoundary(torch.autograd.Function):
@@ -157,6 +179,7 @@ class SumBoundary(torch.autograd.Function):
         h, v = h.contiguous(), v.contiguous()
         u = u.contiguous() if u is not None else None
         k, d = w.shape
+        p = prev.size(-1) if prev is not None else 0
         n = h.numel() // d
         y = h if u is None else torch.empty_like(h)
         m = v if u is None else torch.empty_like(v)
@@ -166,7 +189,7 @@ class SumBoundary(torch.autograd.Function):
         stats = z.new_empty(n, 4)
         pair = h.new_empty(2 * k, d)
         _split[(k * 3,)](w, pair, k * d)
-        _prepare[(n,)](h, v, u, prev, y, m, stats, GATE_EPS, TAU**2, num_warps=4)
+        _prepare[(n,)](h, v, u, prev, y, m, stats, GATE_EPS, TAU**2, p, num_warps=4)
         _project[(triton.cdiv(n, 64),)](y, m, stats, gate_lambda, pair, z, n, k, 64, 64, num_warps=4, num_stages=3)
         _read[(n,)](y, m, None, None, z, bias, scales, None, q, c, stats, 0, k, GATE_EPS, TAU**2,
                     SUMMED=True, num_warps=4)
@@ -177,6 +200,7 @@ class SumBoundary(torch.autograd.Function):
     def backward(ctx, ah, av, dq, dc):
         y, m, u, prev, old, w, pair, scales, c, stats, gate_lambda = ctx.saved_tensors
         n, k = stats.size(0), w.size(0)
+        p = prev.size(-1) if prev is not None else 0
         dh, dv = torch.empty_like(y), torch.empty_like(m)
         du, dp = (torch.empty_like(x) if x is not None else None for x in (u, prev))
         ah, av, dq, dc = (x.contiguous() if x is not None else None for x in (ah, av, dq, dc))
@@ -189,13 +213,13 @@ class SumBoundary(torch.autograd.Function):
         tiles = triton.cdiv(n, 64)
         dl = w.new_empty(tiles, 1536) if gate_lambda is not None else None
         _grad_input[(12, tiles)](g, pair, dx, m, stats, dl, n, k, num_warps=4)
-        _backward[(n,)](y, m, stats, gate_lambda, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp, k, num_warps=4)
+        _backward[(n,)](y, m, stats, gate_lambda, c, dr, dx, ah, av, old, u, prev, dh, dv, du, dp, k, p, GATE_EPS, num_warps=4)
         splits = triton.cdiv(n, 512)
         partial = w.new_empty(splits, k, 1536)
         _grad_w[(12, splits)](y, m, stats, gate_lambda, dz, partial, n, k, 32, num_warps=4, num_stages=3)
         dw, temp = torch.empty_like(w), w.new_empty(k, 12)
         _finish[(k, 12)](partial, w, scales, dw, temp, splits, k, triton.next_power_of_2(splits), num_warps=4)
         ds = temp[:k // 16 * 16].view(k // 16, -1).sum(1)
-        if k == 49:
-            ds = torch.cat((ds, temp[48:].sum(1)))
+        if k % 16:
+            ds = torch.cat((ds, temp[k // 16 * 16:].sum(1)))
         return dh, dv, du, dp, dw, dz.sum(0), ds, None if dl is None else dl.sum(0)

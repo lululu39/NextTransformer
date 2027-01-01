@@ -93,6 +93,12 @@ def _read(Y, V, U, Prev, Z, Bias, S, M, Q, C, Stats, P: tl.constexpr, K: tl.cons
             tl.store(C + r * K + i, mu)
         else:
             tl.store(C + r * K + i, tl.sigmoid(raw))
+    if K == 34:
+        # Global Delta sites have two scalar tails, using independent scales.
+        for j_gate in tl.static_range(2):
+            tail = 32 + j_gate
+            logit = tl.load(Z + r * K + tail) * tl.load(S + 2 + j_gate) + tl.load(Bias + tail)
+            tl.store(C + r * K + tail, (1. + j_gate) * tl.sigmoid(logit))
     if K == 49:
         z_step = tl.load(Z + r * K + 48) * inv
         if ZV is not None:
@@ -178,6 +184,14 @@ def _adjoint(Y, M, C, S, Z, Stats, DQ, DC, AM, PrevV, U, Prev, DV, DP, DH0, DM, 
         if ZV is not None:
             radial_v += tl.sum(tl.load(ZV + r * K + i) * dl, 0)
             tl.store(GV + r * K + i, dl * iv)
+    if K == 34:
+        for j_gate in tl.static_range(2):
+            idx = r * K + 32 + j_gate
+            value = tl.load(C + idx)
+            grad = tl.load(DC + idx) if DC is not None else 0.
+            dz_tail = grad * value * (1. - value / (1. + j_gate))
+            tl.store(DZ + idx, dz_tail)
+            tl.store(G + idx, dz_tail * tl.load(S + 2 + j_gate))
     if K == 49:
         i_step = r * K + 48
         a_step = tl.load(C + i_step)
@@ -238,7 +252,7 @@ def _history_vjp(Delta, PrevV, DM, Prev, DV, DP, DDelta):
 
 @triton.jit
 def _gate_dx(G, W, r, col, N, K: tl.constexpr):
-    k = tl.arange(0, 64 if K >= 48 else 16)
+    k = tl.arange(0, 64 if K > 16 else 16)
     z = tl.load(G + r[:, None] * K + k[None, :], (r[:, None] < N) & (k[None, :] < K), 0.)
     hi = z.to(tl.bfloat16)
     lo = (z - hi.to(tl.float32)).to(tl.bfloat16)
@@ -338,7 +352,8 @@ def _finish(Partial, W, S, DW, DS, NS, K: tl.constexpr, BLOCK: tl.constexpr):
     tile = tl.arange(0, BLOCK)
     i = row * 1536 + col
     g = tl.sum(tl.load(Partial + tile[:, None] * (K * 1536) + i[None, :], tile[:, None] < NS, 0.), 0)
-    tl.store(DW + i, g * tl.load(S + row // 16))
+    family = tl.where(row == 33, 3, row // 16) if K == 34 else row // 16
+    tl.store(DW + i, g * tl.load(S + family))
     tl.store(DS + row * 12 + tl.program_id(1), tl.sum(g * tl.load(W + i), 0))
 
 
