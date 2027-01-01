@@ -53,4 +53,5 @@ order, 2,048 context, eight H100s, BF16, FA3, eight sequences per device and
 eight accumulation rounds. Keep the parent Muon and auxiliary AdamW recipe,
 readout speedup and full 46,875-step LR schedule. Track BPB and gate distributions
 every 250 updates, stopping after validation at step 2,000 (2,097,152,000 tokens).
-The first full CORE event is at 8,000 updates.
+Run the full scheduled CORE-22 evaluation at 8,000 updates and save the
+complete continuation state before stopping.
