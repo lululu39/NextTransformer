@@ -312,3 +312,23 @@ def test_lambda_only_changes_gate_inputs(readout):
     expected = mu if readout else torch.cat((mu, z[:, 16:48].sigmoid(), 2 * z[:, 48:].sigmoid()), 1)
     torch.testing.assert_close(gates, expected)
     torch.testing.assert_close(q, F.rms_norm(q0 + mu.repeat_interleave(6, -1) * m, (96,), eps=0.))
+
+
+@pytest.mark.parametrize("power", [.5, 1.])
+def test_depth_step_initialization(power):
+    from dataclasses import replace
+
+    from nexttransformer.models.config import debug_config
+    from nexttransformer.models.lm import build_model
+
+    cfg = debug_config("velres_simple_g16_alpha_sum_lambda_depth", width=96)
+    cfg = replace(cfg, options={"alpha_power": power})
+    model = build_model(cfg)
+    h, v = torch.randn(2, 3, 96)
+    for site in model.residual_maps[:-1]:
+        _, gates = site(h, v)
+        assert torch.all(site.gate_lambda == 1) and not site.token_weight.count_nonzero()
+        assert not gates[:, :16].count_nonzero() and torch.all(gates[:, 16:48] == .5)
+        torch.testing.assert_close(gates[:, 48], torch.full((3,), (2 * cfg.n_layer) ** -power))
+    assert model.residual_maps[-1].bias.shape == (16,)
+    assert not model.residual_maps[-1].bias.count_nonzero()
