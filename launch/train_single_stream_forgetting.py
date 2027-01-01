@@ -137,7 +137,7 @@ def install(trainer):
             return result
         if method in ("velres_simple_g16", "velres_simple_g16_alpha", "velres_simple_g16_alpha_hv",
                       "velres_simple_g16_alpha_sum", "velres_simple_g16_alpha_sum_lambda",
-                      "velres_simple_g16_alpha_sum_lambda_depth",
+                      "velres_simple_g16_alpha_sum_lambda_depth", "velres_simple_g16_alpha_sum_lambda_005",
                       VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
             result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
             if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:

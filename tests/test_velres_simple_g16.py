@@ -332,3 +332,20 @@ def test_depth_step_initialization(power):
         torch.testing.assert_close(gates[:, 48], torch.full((3,), (2 * cfg.n_layer) ** -power))
     assert model.residual_maps[-1].bias.shape == (16,)
     assert not model.residual_maps[-1].bias.count_nonzero()
+
+
+def test_lambda_small_step_matches_sum_at_initialization():
+    from nexttransformer.methods.velres_simple_g16_alpha_sum import SumSite
+    from nexttransformer.methods.velres_simple_g16_alpha_sum_lambda_005 import SmallStepSite
+
+    h, v = torch.randn(2, 5, 96)
+    for terminal in (False, True):
+        ref = SumSite(96, readout=terminal, scalar_step=True)
+        site = SmallStepSite(96, readout=terminal, scalar_step=True)
+        assert torch.all(site.gate_lambda == 1.)
+        for param, original in ref.named_parameters():
+            torch.testing.assert_close(getattr(site, param), original, rtol=0., atol=0.)
+        q, gates = site(h, v)
+        torch.testing.assert_close((q, gates), ref(h, v))
+        if not terminal:
+            torch.testing.assert_close(gates[:, 48], torch.full((5,), .05))
