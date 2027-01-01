@@ -50,14 +50,14 @@ class InputCosines:
         return result
 
 
-def install_lags(trainer, references):
+def install_lags(trainer, references, *, label="soft", every_validation=False):
     """Collect without a second model pass or any advance of the training data cursor."""
     evaluate = trainer.evaluate_bpb
     pending = {}
 
     def measure(model, *args, **kwargs):
         # The zero-based optimizer step stays in force through its post-update evaluation.
-        if model.optimizer_step + 1 not in STEPS or kwargs.get("split", "val") != "val":
+        if kwargs.get("split", "val") != "val" or (not every_validation and model.optimizer_step + 1 not in STEPS):
             return evaluate(model, *args, **kwargs)
         capture = InputCosines(model)
         try:
@@ -72,7 +72,7 @@ def install_lags(trainer, references):
             if pending and event["event"] == "validation":
                 step = event["step"]
                 measured = dict(bpb=event["val_bpb"], **pending)
-                records = dict(soft=measured, **references[str(step)])
+                records = {label: measured, **references.get(str(step), {})}
                 atomic_json(self.path.parent / "input_cosine" / f"step_{step:08d}.json",
                             dict(step=step, models=records))
                 if self.run is not None:
@@ -80,7 +80,7 @@ def install_lags(trainer, references):
                     for name, row in records.items():
                         if "bpb" in row:
                             scalars[f"comparison/{name}_bpb"] = row["bpb"]
-                            if name != "soft":
+                            if name != label:
                                 scalars[f"comparison/bpb_minus_{name}"] = measured["bpb"] - row["bpb"]
                         for lag in LAGS:
                             key = f"lag{lag}"

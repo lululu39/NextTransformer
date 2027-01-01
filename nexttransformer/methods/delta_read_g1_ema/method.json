@@ -1,0 +1,12 @@
+{
+  "name": "delta_read_g1_ema",
+  "family": "residual",
+  "title": "DeltaRead-G1-EMA with a query-conditioned update",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
