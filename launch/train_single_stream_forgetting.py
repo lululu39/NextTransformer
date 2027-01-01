@@ -86,7 +86,8 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
 
     sites = model.residual_maps
     device = kwargs["device"]
-    reads = GateHistograms(len(sites), device, BINS, groups=16, lower=-2., limit=2.)
+    terminal_only = model.config.method == "delta_read_g16"
+    reads = GateHistograms(1 if terminal_only else len(sites), device, BINS, groups=16, lower=-2., limit=2.)
     beta = GateHistograms(len(sites) - 1, device, BINS, groups=16)
     writes = 1 if sites[0].global_delta else 16
     eta = GateHistograms(len(sites) - 1, device, BINS, groups=writes)
@@ -94,10 +95,12 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
 
     def capture(i, module, inputs, outputs):
         gates = outputs[1]
-        reads.observe(i, gates[..., :16].contiguous())
+        if not terminal_only or i == len(sites) - 1:
+            reads.observe(0 if terminal_only else i, gates[..., :16].contiguous())
         if i < len(sites) - 1:
-            beta.observe(i, gates[..., 16:32].contiguous())
-            eta.observe(i, gates[..., 32:32 + writes].contiguous())
+            start = 0 if terminal_only else 16
+            beta.observe(i, gates[..., start:start + 16].contiguous())
+            eta.observe(i, gates[..., start + 16:start + 16 + writes].contiguous())
             if alpha is not None:
                 alpha.observe(i, gates[..., -1:].contiguous())
 
@@ -112,7 +115,7 @@ def _measure_velocity(model, evaluate, pending, *args, **kwargs):
     for kind, hist in (("mu", reads), ("beta", beta), ("eta", eta)):
         records = hist.finish(result["input_tokens"], kwargs["world"])
         if kind == "mu" and records:
-            records["readout"] = records.pop(f"attn_{len(sites) // 2 + 1:02d}")
+            records["readout"] = records.pop("attn_01" if terminal_only else f"attn_{len(sites) // 2 + 1:02d}")
         pending[kind] = records
     return result
 
@@ -140,7 +143,7 @@ def install(trainer):
                       "velres_simple_g16_alpha_sum", "velres_simple_g16_alpha_sum_readout_wv",
                       "velres_simple_g16_alpha_sum_lambda",
                       "velres_simple_g16_alpha_sum_lambda_depth", "velres_simple_g16_alpha_sum_lambda_005",
-                      "velres_sum_global_delta", "velres_sum_group_delta",
+                      "velres_sum_global_delta", "velres_sum_group_delta", "delta_read_g16",
                       VELOCITY_ORTHOGONAL) and kwargs.get("split", "val") == "val":
             result = _measure_velocity(model, evaluate, pending, *args, **kwargs)
             if method == VELOCITY_ORTHOGONAL and kwargs["rank"] == 0:

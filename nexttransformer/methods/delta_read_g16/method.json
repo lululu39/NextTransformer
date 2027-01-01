@@ -1,0 +1,12 @@
+{
+  "name": "delta_read_g16",
+  "family": "residual",
+  "title": "G16 Delta Read with input memory and signed terminal read",
+  "options": {},
+  "shell": {
+    "layers": 23,
+    "mlp_width": 6144,
+    "window_pattern": "L"
+  },
+  "layer_multiple": 1
+}
