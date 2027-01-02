@@ -82,3 +82,28 @@ condition is removed. This queue ends after SimpleHC.
 The controller was registered at 21:36 Beijing time and waits for the
 predecessor to exit and the eight assigned GPUs to be handed over.
 Actual rank restoration and W&B resume are checked at startup.
+
+## January 2 continuation from 24,500
+
+The [original two-stream run](https://wandb.ai/yibozhong657-none/nexttransformer-chordres/runs/a3f125f8)
+resumed on eight H100s after the owner stopped DeltaRead-G1-EMA. Step
+24,500 was the latest complete checkpoint. Validation BPB was 0.737600
+and the preceding 24K CORE-22 score was 0.271408. All nine checkpoint
+payloads passed their SHA-256 checks. Each rank restored 56 optimizer
+entries, RNG state and 1,568,000 rows. The global cursor was 12,544,000
+sequences (25,690,112,000 tokens).
+
+The pinned source at `18123e46`, dependency lock, seed 42, BF16, FA3,
+two streams, group size four, research mode, `simplehc_fast`, data
+order, optimizer and evaluation settings match the preceding segment.
+The first resumed update was 24,501 in the existing LR decay. All eight
+ranks confirmed eight Fast forwards per optimizer step. The controller
+targets 46,875 updates, with 22,375 updates remaining at restore and
+CORE-22 evaluations at 32K, 40K and 46,875. No other run is queued here.
+
+W&B had recorded two training points after the checkpoint, at 24,510 and
+24,520. The trainer archived the interrupted local tail and replayed from
+24,500. The logging wrapper keeps the existing W&B points and suppresses
+duplicate uploads during replay.
+The two replayed LR multipliers matched exactly. Replayed training losses
+differed by +0.0001320 and −0.0001233 from the retained online values.

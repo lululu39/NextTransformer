@@ -105,3 +105,12 @@ or performance-based stopping rule. A manual stop of the prefix cancels
 the queued handoff. CLI and schedule checks, cancellation and predecessor
 guards passed before registration. This entry records the queue, before the
 2K checkpoint exists.
+
+## Owner-requested stop on January 2
+
+The final scheduled validation before interruption was step 12,000 (BPB
+0.7857970). The last logged training update was 12,010. The run stopped
+without another checkpoint. At the owner's request, the 2K prefix copy
+and the 5K, 10K, 11.5K and 12K checkpoints were deleted. Training logs,
+validation results, gate distributions and the W&B history remain available.
+The eight GPUs returned to the [two-stream SimpleHC baseline](2026-12-27-simplehc-two-stream.md).
